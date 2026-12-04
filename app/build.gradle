@@ -14,9 +14,9 @@ android {
         minSdk 21
         targetSdk 34
 
-        versionName "26.11.07"
+        versionName "26.12.02"
         versionCode = (project.findProperty("personalVersionCode") ?: "1").toInteger()
-        buildConfigField "int", "AXI_CODE", "31"
+        buildConfigField "int", "AXI_CODE", "34"
         buildConfigField "boolean", "HAS_KISHI_HAPTICS", gradle.ext.hasKishiHaptics.toString()
         buildConfigField "boolean", "HAS_STEREO3D_AI", gradle.ext.hasStereo3dAi.toString()
         // Generate native debug symbols to allow Google Play to symbolicate our native crashes
@@ -154,11 +154,13 @@ dependencies {
     implementation 'org.jmdns:jmdns:3.5.9'
     implementation 'com.github.cgutman:ShieldControllerExtensions:1.0.1'
     implementation 'com.google.code.gson:gson:2.10.1'
+    implementation 'com.google.zxing:core:3.5.3'
     implementation 'com.android.support:appcompat-v7:28.0.0'
     implementation 'com.android.support:recyclerview-v7:28.0.0'
     implementation 'com.github.bumptech.glide:glide:3.8.0'
     implementation 'org.apmem.tools:layouts:1.10@aar'
     testImplementation 'junit:junit:4.13.2'
+    testImplementation 'net.sf.kxml:kxml2:2.3.0'
 }
 
 // EXTENSION DEVELOPMENT [EXT-SS-NETWORK] [MODIFIED] BEGIN

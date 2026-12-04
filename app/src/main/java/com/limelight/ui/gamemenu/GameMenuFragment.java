@@ -111,6 +111,7 @@ public class GameMenuFragment extends BaseGameMenuDialog implements View.OnClick
         btn_mic=v.findViewById(R.id.btn_mic);
         btn_mic.setOnClickListener(this);
         v.findViewById(R.id.btn_display_1).setOnClickListener(this);
+        v.findViewById(R.id.bt_file_transfer).setOnClickListener(this);
         v.findViewById(R.id.bt_virtual_view).setOnClickListener(this);
         v.findViewById(R.id.bt_display).setOnClickListener(this);
         v.findViewById(R.id.bt_device).setOnClickListener(this);
@@ -155,6 +156,16 @@ public class GameMenuFragment extends BaseGameMenuDialog implements View.OnClick
                 game.toggleVirtualMouse();
             }
             dismiss();
+            return;
+        }
+
+        if (v.getId() == R.id.bt_file_transfer) {
+            if (getFragmentManager().findFragmentByTag(GameFileTransferFragment.TAG) == null) {
+                GameFileTransferFragment fragment = new GameFileTransferFragment();
+                fragment.setTargetFragment(this, 0);
+                fragment.setWidth(UiHelper.dpToPx(getActivity(), 364));
+                fragment.show(getFragmentManager(), GameFileTransferFragment.TAG);
+            }
             return;
         }
 
@@ -301,7 +312,7 @@ public class GameMenuFragment extends BaseGameMenuDialog implements View.OnClick
         if(v.getId()==R.id.btn_soft_keyboard){
             dismiss();
             if(game!=null){
-                toggleKeyboard();
+                game.showKeyboard();
             }
             return;
         }
@@ -579,12 +590,9 @@ public class GameMenuFragment extends BaseGameMenuDialog implements View.OnClick
 
     }
 
-    private void toggleKeyboard(){
-        if (!game.hasWindowFocus()) {
-            new Handler().postDelayed(() -> toggleKeyboard(),10);
-            return;
-        }
-        game.toggleKeyboard();
+    /** Restore the menu selection when leaving the file transfer panel. */
+    void focusFileTransferItem() {
+        if (getView() != null) getView().findViewById(R.id.bt_file_transfer).requestFocus();
     }
 
     public void setGame(Game game) {

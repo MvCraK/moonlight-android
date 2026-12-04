@@ -164,6 +164,34 @@
     <string name="app_actions_hdr_supported">HDR supported</string>
     <string name="app_actions_hdr_unknown">Unknown</string>
     <string name="app_actions_details_format">App name: %1$s\nVideo capability: %2$s\nApplication ID: %3$d</string>
+    <string name="remote_play_title">Remote Play</string>
+    <string name="remote_play_device_key">Allow this device key on the StarCore星核 bridge</string>
+    <string name="remote_play_copy_key">Copy device key\n%1$s</string>
+    <string name="remote_play_key_copied">Device key copied</string>
+    <string name="remote_play_address">Paste invitation</string>
+    <string name="remote_play_invalid_address">This invitation is invalid, expired, or already used.</string>
+    <string name="remote_play_connect">Connect</string>
+    <string name="remote_play_unavailable">The remote play connection could not be prepared.</string>
+    <string name="remote_play_ending_stream">Ending the remote stream…</string>
+    <string name="remote_play_preparing">Preparing the remote play connection…</string>
+    <string name="remote_play_loading_apps">Connecting to StarCore星核 and loading applications…</string>
+    <string name="perf_network_status">Network status</string>
+    <string name="perf_network_address">Connection address</string>
+    <string name="perf_network_relay_server">Relay server</string>
+    <string name="perf_network_derp_id">DERP #%1$d</string>
+    <string name="perf_network_derp_region">DERP %1$s (#%2$d)</string>
+    <string name="perf_network_lan">LAN direct</string>
+    <string name="perf_network_public">Public internet direct</string>
+    <string name="perf_network_private">Private network</string>
+    <string name="perf_network_vpn">VPN</string>
+    <string name="perf_network_p2p">Remote Play · P2P direct</string>
+    <string name="perf_network_relay">Remote Play · Relay</string>
+    <string name="perf_network_remote_pending">Remote Play · Checking path</string>
+    <string name="perf_network_unknown">Undetermined</string>
+    <string name="perf_network_p2p_short">P2P</string>
+    <string name="perf_network_public_short" translatable="false">WAN</string>
+    <string name="perf_network_relay_short" translatable="false">DERP</string>
+    <string name="perf_network_remote_short">Remote</string>
     <string name="virtual_controller_config_title">Configure control</string>
     <string name="virtual_controller_config_summary">Choose how to adjust this virtual control.</string>
     <string name="virtual_controller_config_move">Move</string>
@@ -454,24 +482,12 @@
     <string name="perf_overlay_lite_streamdetails">%1$s</string>
     <string name="perf_overlay_lite_fps">%1$.2f</string>
     <string name="perf_overlay_lite_decoder">解码器： %1$s</string>
-
-    <string name="axi_add_computer_tips">温馨提示：\n1、PC端设备开启N卡GeForce Shield 服务或者安装Sunshine并启用串流服务\n
+    <string name="axi_add_computer_tips">温馨提示：\n1、PC端设备开启N卡GeForce Shield 服务或者安装StarCore并启用串流服务\n
         2、如果是默认端口[47989]，无需手动输入，自定义端口需要自行拼接\n
         3、支持ipv4和ipv6地址 例如：\n
         ipv4：192.168.1.123\n
         ipv6：[fd00:6868:6868:0:fd6:e0ea:84d9:70ea]:47989
     </string>
-
-    <string name="axi_question_1">1、手柄测试界面可用，串流游戏中不识别？</string>
-    <string name="axi_question_answer_1">大概率电脑端没有安装虚拟手柄驱动ViGEmBus，在sunshine首页查看是否有相关报错信息.ps:点击网盘资源，内有相关安装文件.
-        \n或者手柄识别为DS4手柄，部分游戏不适配,可在sunshine后台，输入选项卡修改手柄类型为xbox360解决。</string>
-
-    <string name="axi_question_2">2、串流如何全屏显示？如何息屏游玩？</string>
-    <string name="axi_question_answer_2">使用虚拟显示器或者HDMI欺骗器创建本机相对于分辨率的显示器屏幕.
-        \nHDMI欺骗器需要借助显卡驱动程序创建，设置完成需要设置为主屏幕，sunshine默认捕获主屏幕（可在sunshine后台修改默认捕获屏幕）
-        \n息屏可Win+P或者系统设置-显示器，选择仅显示器1或者2，或者部分sunshine版本后台内置相关无头显示器设置.
-        \n部分sunshine版本自带虚拟显示器，比如Apollo版 ps:点击网盘资源，内有相关安装文件</string>
-
     <string name="about_get_res"><u>网盘资源</u></string>
     <string name="about_update_tx"><u>检测更新</u></string>
     <string name="about_version_history"><u>版本日志</u></string>
@@ -564,4 +580,20 @@
     <string name="virtual_display_off">Off</string>
     <string name="virtual_display_extend">Extended mode</string>
     <string name="virtual_display_only">Virtual display only</string>
+    <string name="remote_play_invitation_help">On the PC, open Remote Play in StarCore and create an invitation. Scan its QR code or paste the invitation within 5 minutes.</string>
+    <string name="remote_play_pair_first">Pair this device with the PC using a PIN before binding Remote Play. Connect to the same local network or use an existing direct address to pair.</string>
+    <string name="remote_play_start">Start playing</string>
+    <string name="remote_play_retry">Remote Play · Retry</string>
+    <string name="remote_play_no_apps">Remote Play · No apps</string>
+    <string name="remote_play_shortcut_accessibility">Remote Play on %1$s</string>
+    <string name="remote_play_bind">Bind</string>
+    <string name="remote_play_scan">Scan QR</string>
+    <string name="remote_play_scan_unavailable">Camera unavailable. You can paste the invitation.</string>
+    <string name="remote_play_binding">Binding Remote Play…</string>
+    <string name="remote_play_bound">%1$s\nRemote Play bound</string>
+    <string name="remote_play_revoked">%1$s\nStarCore星核 has revoked Remote Play access.</string>
+    <string name="remote_play_unlink">Unbind</string>
+    <string name="remote_play_unlink_confirm">Remove this device’s saved Remote Play binding? Its LAN pairing stays available.</string>
+    <string name="remote_play_rebind">Bind again</string>
+    <string name="remote_play_wrong_host">This invitation belongs to another host.</string>
 </resources>

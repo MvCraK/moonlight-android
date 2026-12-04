@@ -6,6 +6,7 @@ import com.limelight.binding.PlatformBinding;
 import com.limelight.binding.audio.AndroidAudioRenderer;
 import com.limelight.binding.input.ControllerHandler;
 import com.limelight.binding.input.KeyboardTranslator;
+import com.limelight.binding.input.MouseMiddleButtonState;
 import com.limelight.binding.input.StylusInputRouter;
 import com.limelight.binding.input.TouchpadRotation;
 import com.limelight.binding.input.haptics.OptionalPcmHapticsLoader;
@@ -38,9 +39,13 @@ import com.limelight.stereo3d.Stereo3dOutputLayout;
 import com.limelight.nvstream.MicUplinkConnection;
 import com.limelight.nvstream.NvConnection;
 import com.limelight.nvstream.NvConnectionListener;
+import com.limelight.nvstream.RemotePlayBridge;
+import com.limelight.nvstream.StreamNetworkPath;
+import com.limelight.utils.RemotePlaySetup;
 import com.limelight.nvstream.StreamConfiguration;
 import com.limelight.nvstream.http.ComputerDetails;
 import com.limelight.nvstream.http.NvApp;
+import com.limelight.nvstream.http.HostFileTransferException;
 import com.limelight.nvstream.http.NvHTTP;
 import com.limelight.nvstream.input.KeyboardPacket;
 // EXTENSION DEVELOPMENT [EXT-IME-ASCII-INPUT] [MODIFIED] BEGIN
@@ -52,11 +57,14 @@ import com.limelight.haptics.PcmHapticsBackend;
 import com.limelight.log.HapticsTelemetry;
 import com.limelight.log.StreamNetworkMonitor;
 import com.limelight.log.StreamSessionLogger;
+import com.limelight.log.StreamLogStore;
 import com.limelight.log.StreamTelemetryReporter;
 import com.limelight.preferences.GlPreferences;
 import com.limelight.preferences.PreferenceConfiguration;
+import com.limelight.ui.gamemenu.GameFileTransferFragment;
 import com.limelight.ui.gamemenu.GameMenuFragment;
 import com.limelight.ui.AppDialog;
+import com.limelight.ui.StarCoreFeatureGuide;
 import com.limelight.ui.GameGestures;
 import com.limelight.ui.BaseFragmentDialog.BaseGameMenuFragmentDialog;
 import com.limelight.ui.StreamView;
@@ -71,6 +79,7 @@ import com.limelight.ui.floatingview.AXFloatingMagnetView;
 import com.limelight.ui.floatingview.AXFloatingView;
 import com.limelight.ui.floatingview.AXFloatingViewListener;
 import com.limelight.utils.Dialog;
+import com.limelight.utils.FileTransferQueue;
 import com.limelight.utils.HelpLauncher;
 import com.limelight.utils.RazerUtils;
 import com.limelight.utils.ServerHelper;
@@ -81,8 +90,10 @@ import android.annotation.TargetApi;
 import android.app.Activity;
 import android.app.PictureInPictureParams;
 import android.app.Service;
+import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.ClipboardManager;
+import android.content.ClipDescription;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
@@ -117,6 +128,7 @@ import android.text.SpannableString;
 import android.text.Spanned;
 import android.text.format.Formatter;
 import android.text.style.ForegroundColorSpan;
+import android.text.TextUtils;
 import android.util.Log;
 import android.util.Rational;
 import android.util.DisplayMetrics;
@@ -142,14 +154,15 @@ import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
-import android.view.inputmethod.InputMethodManager;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.ByteArrayInputStream;
+import java.io.IOException;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.net.InetAddress;
 import java.security.cert.CertificateException;
 import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
@@ -157,6 +170,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
+import java.util.UUID;
 // EXTENSION DEVELOPMENT [EXT-REMOTE-VOICE] [MODIFIED] BEGIN
 import com.limelight.extensions.voice.VoiceInputExtension;
 // EXTENSION DEVELOPMENT [EXT-TOUCH-RIGHT-CLICK] [ADDED]
@@ -208,6 +222,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     }
 
     private int lastButtonState = 0;
+    private final MouseMiddleButtonState mouseMiddleButtonState = new MouseMiddleButtonState();
     private float externalTouchpadScrollRemainderX = 0f;
     private float externalTouchpadScrollRemainderY = 0f;
 
@@ -249,7 +264,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     private StreamLoadingOverlayController streamLoadingController;
     private boolean displayedFailureDialog = false;
     private boolean connecting = false;
-    public boolean connected = false;
+    public volatile boolean connected = false;
     private boolean awaitingRecordAudioPermission = false;
     private boolean autoEnterPip = false;
     private boolean surfaceCreated = false;
@@ -392,10 +407,23 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     public static final String EXTRA_PC_NAME = "PcName";
     public static final String EXTRA_APP_HDR = "HDR";
     public static final String EXTRA_SERVER_CERT = "ServerCert";
+    public static final String EXTRA_REMOTE_PLAY = "RemotePlayRequest";
+    private RemotePlayBridge remotePlayBridge;
+    private boolean remoteNativeStopPending;
+    private boolean remoteTeardownRequested;
+    private volatile boolean tailcatSession;
+    private StreamNetworkPath lastLoggedRemotePath;
+    private volatile StreamNetworkPath ordinaryNetworkPath = StreamNetworkPath.UNKNOWN;
+    private volatile String ordinaryNetworkAddress;
 
     private ViewParent rootView;
 
     private StreamReqBean streamReqBean;
+    private NvHTTP pairedExtensionHttp;
+    private boolean clipboardRequestInProgress;
+    private FileTransferQueue fileTransferQueue;
+    private static final int FILE_TRANSFER_ACTIVITY_REQUEST = 0x4781;
+    private boolean fileTransferExternalActivity;
     private ConnectivityManager connManager;
 
     private TextView performanceRumble;
@@ -423,6 +451,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     private boolean restartMicAfterBackground;
     private PowerManager.WakeLock backgroundStreamWakeLock;
     private final Handler backgroundReconnectHandler = new Handler(Looper.getMainLooper());
+    private final Runnable restoreBackgroundInput = this::restoreBackgroundInputIfReady;
     private final Handler sessionTelemetryHandler = new Handler(Looper.getMainLooper());
     private final Runnable sessionTelemetryRunnable = new Runnable() {
         @Override
@@ -834,6 +863,21 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             return;
         }
 
+        String remoteRequest = getIntent().getStringExtra(EXTRA_REMOTE_PLAY);
+        boolean remotePlay = remoteRequest != null;
+        tailcatSession = remotePlay;
+        if (remotePlay) {
+            if (serverCert != null && RemotePlayBridge.HOST.equals(host)) {
+                remotePlayBridge = RemotePlaySetup.take(remoteRequest);
+            }
+            if (remotePlayBridge == null) {
+                Toast.makeText(this, R.string.remote_play_unavailable, Toast.LENGTH_LONG).show();
+                finish();
+                return;
+            }
+            LimeLog.info("Tailcat stream adopted the prepared client");
+        }
+
         // Initialize the MediaCodec helper before creating the decoder
         GlPreferences glPrefs = GlPreferences.readPreferences(this);
         MediaCodecHelper.initialize(this, glPrefs.glRenderer);
@@ -1000,8 +1044,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 .setBitrate(prefConfig.bitrate)
                 .setEnableSops(prefConfig.enableSops)
                 .enableLocalAudioPlayback(prefConfig.playHostAudio)
-                .setMaxPacketSize(1392)
-                .setRemoteConfiguration(StreamConfiguration.STREAM_CFG_AUTO) // NvConnection will perform LAN and VPN detection
+                .setMaxPacketSize(remotePlay ? 1024 : 1392)
+                .setRemoteConfiguration(remotePlay ? StreamConfiguration.STREAM_CFG_REMOTE
+                        : StreamConfiguration.STREAM_CFG_AUTO)
                 .setSupportedVideoFormats(supportedVideoFormats)
                 .setAttachedGamepadMask(gamepadMask)
                 .setClientRefreshRateX100((int)(displayRefreshRate * 100))
@@ -1011,7 +1056,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 .setPPI(RazerUtils.getPPI(this))
                 .setRazerVD(prefConfig.razerVD)
                 .setControlStreamRttToleranceMs(prefConfig.touchStutterCompatibility ? 10 : 0)
-                .setUsbIpMode(prefConfig.usbIpMode)
+                .setUsbIpMode(!remotePlay && prefConfig.usbIpMode)
                 .setPersistGamepadsAfterDisconnect(!prefConfig.multiController)
                 .build();
 
@@ -1072,15 +1117,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 this,
                 (FrameLayout) rootView,
                 (keyCode, down) -> keyboardEvent(down, (short) keyCode),
-                // EXTENSION DEVELOPMENT [EXT-IME-VIDEO-VIEWPORT] [MODIFIED] BEGIN
-                streamView,
-                fsrView,
-                () -> {
-                    if (videoZoomController != null) {
-                        videoZoomController.refreshAfterHostSizeChanged();
-                    }
-                }
-                // EXTENSION DEVELOPMENT [EXT-IME-VIDEO-VIEWPORT] [MODIFIED] END
+                videoZoomController,
+                () -> virtualMouseOverlay.setImeVideoOffsetY(videoZoomController.getImeOffsetY())
         );
         // EXTENSION DEVELOPMENT [EXT-IME-ACCESSORY-BAR] [MODIFIED] END
 
@@ -1887,12 +1925,13 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         if (!hasFocus && !transientImmersiveSyncLoss) {
             voice.reset();
             cancelStylusInput();
+            cancelMouseMiddleButtonFallback();
         }
         // EXTENSION DEVELOPMENT [EXT-REMOTE-VOICE] [MODIFIED] END
 
         // EXTENSION DEVELOPMENT [EXT-IME-ACCESSORY-BAR] [MODIFIED] BEGIN
-        if (!hasFocus && !transientImmersiveSyncLoss && imeKeyboardExtensionController != null) {
-            imeKeyboardExtensionController.releasePressedKeys();
+        if (!transientImmersiveSyncLoss && imeKeyboardExtensionController != null) {
+            imeKeyboardExtensionController.onWindowFocusChanged(hasFocus);
         }
         // EXTENSION DEVELOPMENT [EXT-IME-ACCESSORY-BAR] [MODIFIED] END
 
@@ -1915,6 +1954,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             applyImmersiveSystemUi();
             hideSystemUi(50);
             scheduleInitialImmersiveFocusSync();
+            scheduleBackgroundInputRestore();
             revealDsTouchpadAndScheduleAutoHide();
         }
         else if (!transientImmersiveSyncLoss) {
@@ -2383,6 +2423,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     @Override
     protected void onDestroy() {
+        closeFileTransferQueue();
         logSessionInfo("LIFECYCLE", "串流页面正在销毁");
         if (getWindow() != null && getWindow().getDecorView() != null) {
             getWindow().getDecorView().removeCallbacks(initialImmersiveFocusSyncRunnable);
@@ -2427,6 +2468,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         releaseBackgroundStreamWakeLock();
         if (connecting || connected) {
             decoderRenderer.prepareForStop();
+        }
+        if (tailcatSession) {
+            finishRemotePlay();
+        } else if (connecting || connected) {
             stopConnection();
         }
 
@@ -2503,7 +2548,11 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             fsrViewLifecyclePaused = false;
         }
 
-        resumeRetainedStreamIfReady();
+        if (streamSessionBackgrounded) {
+            resumeRetainedStreamIfReady();
+        } else {
+            scheduleBackgroundInputRestore();
+        }
         maybeStartBackgroundReconnect();
     }
 
@@ -2517,6 +2566,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         rightClick.reset();
         cancelStylusInput();
         activityResumed = false;
+        if (imeKeyboardExtensionController != null) {
+            imeKeyboardExtensionController.cancelKeyboardShow();
+        }
         cancelDsTouchpadDrag();
         releaseDsTouchpadInput();
 
@@ -2554,6 +2606,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         super.onStop();
         initialImmersiveFocusSynced = false;
 
+        if (imeKeyboardExtensionController != null) {
+            imeKeyboardExtensionController.clearVideoOffset();
+        }
+
         if (virtualMouseOverlay != null) {
             virtualMouseOverlay.setInputSuppressed(true);
         }
@@ -2576,8 +2632,13 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             keyBoardLayoutController.hide();
         }
 
-        if(dialogGameMenu!=null&&dialogGameMenu.isVisible()){
-            dialogGameMenu.dismiss();
+        if (dialogGameMenu != null && !fileTransferExternalActivity) {
+            android.app.Fragment transferPanel = getFragmentManager()
+                    .findFragmentByTag(GameFileTransferFragment.TAG);
+            if (transferPanel instanceof GameFileTransferFragment) {
+                ((GameFileTransferFragment) transferPanel).dismissWithBrowser();
+            }
+            if (dialogGameMenu.isVisible()) dialogGameMenu.dismiss();
         }
 
         if (restartingForBackgroundReconnect || isChangingConfigurations()) {
@@ -2596,14 +2657,13 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             int videoFormat = decoderRenderer.getActiveVideoFormat();
 
             displayedFailureDialog = true;
-            stopConnection();
-            if(isQuitSteamingFlag){
-                new Handler().postDelayed(new Runnable() {
-                    @Override
-                    public void run() {
-                        quitSteaming();
-                    }
-                },200); // 延时100毫秒
+            if (tailcatSession) {
+                finishRemotePlay();
+            } else {
+                stopConnection();
+                if (isQuitSteamingFlag) {
+                    new Handler().postDelayed(this::quitSteaming, 200);
+                }
             }
             if (prefConfig.enableLatencyToast) {
                 int averageEndToEndLat = decoderRenderer.getAverageEndToEndLatency();
@@ -2660,7 +2720,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     }
 
     private void setInputGrabState(boolean grab) {
-        if (!grab) cancelStylusInput();
+        if (!grab) {
+            cancelStylusInput();
+            cancelMouseMiddleButtonFallback();
+        }
         // Grab/ungrab the mouse cursor
         if (grab) {
             inputCaptureProvider.enableCapture();
@@ -2888,6 +2951,31 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 || device.getKeyboardType() == InputDevice.KEYBOARD_TYPE_ALPHABETIC;
     }
 
+    void logKeyboardEscapeEvent(KeyEvent event, String route) {
+        int keyCode = event.getKeyCode();
+        int scanCode = event.getScanCode();
+        if (streamSessionLogger == null || event.getRepeatCount() != 0
+                || (keyCode != KeyEvent.KEYCODE_ESCAPE && keyCode != KeyEvent.KEYCODE_BACK
+                && scanCode != 1)) {
+            return;
+        }
+        InputDevice device = event.getDevice();
+        int source = event.getSource();
+        if (device == null || device.isVirtual() || source == InputDevice.SOURCE_MOUSE
+                || source == InputDevice.SOURCE_MOUSE_RELATIVE
+                || (!event.isFromSource(InputDevice.SOURCE_KEYBOARD)
+                && !device.supportsSource(InputDevice.SOURCE_KEYBOARD))) {
+            return;
+        }
+        logSessionInfo("INPUT_ESC", "action=" + (event.getAction() == KeyEvent.ACTION_DOWN ? "down" : "up")
+                + " route=" + route + " keyCode=" + KeyEvent.keyCodeToString(keyCode)
+                + " scanCode=" + scanCode + " source=0x" + Integer.toHexString(source)
+                + " vid=" + device.getVendorId() + " pid=" + device.getProductId()
+                + " flags=0x" + Integer.toHexString(event.getFlags())
+                + " modifiers=0x" + Integer.toHexString(event.getMetaState())
+                + " inputGrabbed=" + grabbedInput + " escMenu=" + prefConfig.keyboardEscOpensGameMenu);
+    }
+
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
         return handleKeyDown(event) || super.onKeyDown(keyCode, event);
@@ -2895,6 +2983,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     @Override
     public boolean handleKeyDown(KeyEvent event) {
+        logKeyboardEscapeEvent(event, "received");
         // Pass-through virtual navigation keys
         if ((event.getFlags() & KeyEvent.FLAG_VIRTUAL_HARD_KEY) != 0) {
             return false;
@@ -2922,6 +3011,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
         if (isPhysicalKeyboardEscapeMenuEvent(event)) {
             keyboardEscapeMenuPending = true;
+            logKeyboardEscapeEvent(event, "game-menu");
             return true;
         }
 
@@ -2959,6 +3049,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             // as UTF-8 text (if it's a printable character).
             short translated = keyboardTranslator.translate(event.getKeyCode(), event.getDeviceId());
             if (translated == 0) {
+                logKeyboardEscapeEvent(event, "unmapped");
                 // Make sure it has a valid Unicode representation and it's not a dead character
                 // (which we don't support). If those are true, we can send it as UTF-8 text.
                 //
@@ -2982,6 +3073,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
             conn.sendKeyboardInput(translated, KeyboardPacket.KEY_DOWN, getModifierState(event),
                     keyboardTranslator.hasNormalizedMapping(event.getKeyCode(), event.getDeviceId()) ? 0 : MoonBridge.SS_KBE_FLAG_NON_NORMALIZED);
+            logKeyboardEscapeEvent(event, "host");
+        } else {
+            logKeyboardEscapeEvent(event, "controller");
         }
 
         return true;
@@ -2994,6 +3088,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     @Override
     public boolean handleKeyUp(KeyEvent event) {
+        logKeyboardEscapeEvent(event, "received");
         // Pass-through virtual navigation keys
         if ((event.getFlags() & KeyEvent.FLAG_VIRTUAL_HARD_KEY) != 0) {
             return false;
@@ -3020,6 +3115,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
         if (event.getKeyCode() == KeyEvent.KEYCODE_ESCAPE && keyboardEscapeMenuPending) {
             keyboardEscapeMenuPending = false;
+            logKeyboardEscapeEvent(event, "game-menu");
             if (prefConfig.keyboardEscOpensGameMenu && connected) {
                 runOnUiThread(this::showGameMenu);
             }
@@ -3053,6 +3149,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
             short translated = keyboardTranslator.translate(event.getKeyCode(), event.getDeviceId());
             if (translated == 0) {
+                logKeyboardEscapeEvent(event, "unmapped");
                 // If we sent this event as UTF-8 on key down, also report that it was handled
                 // when we get the key up event for it.
                 int unicodeChar = event.getUnicodeChar();
@@ -3061,6 +3158,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
             conn.sendKeyboardInput(translated, KeyboardPacket.KEY_UP, getModifierState(event),
                     keyboardTranslator.hasNormalizedMapping(event.getKeyCode(), event.getDeviceId()) ? 0 : MoonBridge.SS_KBE_FLAG_NON_NORMALIZED);
+            logKeyboardEscapeEvent(event, "host");
+        } else {
+            logKeyboardEscapeEvent(event, "controller");
         }
 
         return true;
@@ -3102,9 +3202,15 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     @Override
     public void toggleKeyboard() {
-        LimeLog.info("Toggling keyboard overlay");
-        InputMethodManager inputManager = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
-        inputManager.toggleSoftInput(0, 0);
+        if (imeKeyboardExtensionController != null) {
+            imeKeyboardExtensionController.toggleKeyboard();
+        }
+    }
+
+    public void showKeyboard() {
+        if (imeKeyboardExtensionController != null) {
+            imeKeyboardExtensionController.showKeyboard();
+        }
     }
 
     private byte getLiTouchTypeFromEvent(MotionEvent event) {
@@ -3214,7 +3320,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     private boolean mapPointThroughVideoZoom(View sourceView, float x, float y, PointF outPoint) {
         if (sourceView == null || sourceView == streamView || videoZoomController == null
-                || videoZoomController.isAtRest()) {
+                || !videoZoomController.hasVideoTransform()) {
             return false;
         }
         return videoZoomController.mapPointToNormalizedVideo(x, y, outPoint);
@@ -3670,6 +3776,15 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         return handleMotionEventWithoutStylus(view, event);
     }
 
+    private void cancelMouseMiddleButtonFallback() {
+        if (mouseMiddleButtonState.clearFallback()) {
+            lastButtonState &= ~MotionEvent.BUTTON_TERTIARY;
+            if (connected && (lastButtonState & MotionEvent.BUTTON_STYLUS_SECONDARY) == 0) {
+                conn.sendMouseButtonUp(MouseButtonPacket.BUTTON_MIDDLE);
+            }
+        }
+    }
+
     private boolean handleMotionEventWithoutStylus(View view, MotionEvent event) {
         // Pass through mouse/touch/joystick input if we're not grabbing
         if (!grabbedInput) {
@@ -3699,8 +3814,18 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                                     event.getToolType(0) == MotionEvent.TOOL_TYPE_ERASER)) ||
                     eventSource == 12290) // 12290 = Samsung DeX mode desktop mouse
             {
+                // Ignore mouse input if we're not capturing from our input source
+                if (!inputCaptureProvider.isCapturingActive()) {
+                    // We return true here because otherwise the events may end up causing
+                    // Android to synthesize d-pad events.
+                    return true;
+                }
+
+                int action = event.getActionMasked();
+                int actionButton = Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
+                        && (action == MotionEvent.ACTION_BUTTON_PRESS || action == MotionEvent.ACTION_BUTTON_RELEASE)
+                        ? event.getActionButton() : 0;
                 int buttonState = event.getButtonState();
-                int changedButtons = buttonState ^ lastButtonState;
 
                 // The DeX touchpad on the Fold 4 sends proper right click events using BUTTON_SECONDARY,
                 // but doesn't send BUTTON_PRIMARY for a regular click. Instead it sends ACTION_DOWN/UP,
@@ -3717,8 +3842,6 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                         // so be sure to add that bit back into the button state.
                         buttonState |= (lastButtonState & MotionEvent.BUTTON_PRIMARY);
                     }
-
-                    changedButtons = buttonState ^ lastButtonState;
                 }
 
                 // Some external touchpads report a 2-finger tap as a primary action button press
@@ -3726,8 +3849,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 // a secondary click so it behaves like a desktop touchpad right-click.
                 if (eventSource == InputDevice.SOURCE_TOUCHPAD &&
                         event.getPointerCount() == 2 &&
-                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
-                        event.getActionButton() == MotionEvent.BUTTON_PRIMARY) {
+                        actionButton == MotionEvent.BUTTON_PRIMARY) {
                     if (event.getActionMasked() == MotionEvent.ACTION_BUTTON_PRESS) {
                         buttonState |= MotionEvent.BUTTON_SECONDARY;
                     }
@@ -3739,15 +3861,11 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                     // like a left click in addition to the synthesized right click.
                     buttonState &= ~MotionEvent.BUTTON_PRIMARY;
                     buttonState |= (lastButtonState & MotionEvent.BUTTON_PRIMARY);
-                    changedButtons = buttonState ^ lastButtonState;
                 }
 
-                // Ignore mouse input if we're not capturing from our input source
-                if (!inputCaptureProvider.isCapturingActive()) {
-                    // We return true here because otherwise the events may end up causing
-                    // Android to synthesize d-pad events.
-                    return true;
-                }
+                buttonState = mouseMiddleButtonState.normalize(event.getDeviceId(), action,
+                        actionButton, buttonState);
+                int changedButtons = buttonState ^ lastButtonState;
 
                 // Always update the position before sending any button events. If we're
                 // dealing with a stylus without hover support, our position might be
@@ -3877,8 +3995,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 }
 
                 // Mouse tertiary or stylus secondary is middle click
-                if ((changedButtons & (MotionEvent.BUTTON_TERTIARY | MotionEvent.BUTTON_STYLUS_SECONDARY)) != 0) {
-                    if ((buttonState & (MotionEvent.BUTTON_TERTIARY | MotionEvent.BUTTON_STYLUS_SECONDARY)) != 0) {
+                int middleButtonMask = MotionEvent.BUTTON_TERTIARY | MotionEvent.BUTTON_STYLUS_SECONDARY;
+                boolean middlePressed = (buttonState & middleButtonMask) != 0;
+                if (middlePressed != ((lastButtonState & middleButtonMask) != 0)) {
+                    if (middlePressed) {
                         conn.sendMouseButtonDown(MouseButtonPacket.BUTTON_MIDDLE);
                     }
                     else {
@@ -4283,6 +4403,36 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         logSessionInfo("CONNECT", "完成阶段: " + stage);
     }
 
+    private void finishRemotePlay() {
+        if (remotePlayBridge == null || remoteTeardownRequested) {
+            return;
+        }
+        remoteTeardownRequested = true;
+        stopConnection();
+        if (!remoteNativeStopPending) {
+            finishRemotePlayAfterNativeStop();
+        }
+    }
+
+    private void finishRemotePlayAfterNativeStop() {
+        if (isQuitSteamingFlag && streamReqBean != null) {
+            LimeLog.info("Remote Play native stream stopped; asking host to close the session");
+            ServerHelper.doQuit(this, streamReqBean, true,
+                    () -> runOnUiThread(this::closeRemotePlayBridge));
+        } else {
+            closeRemotePlayBridge();
+        }
+    }
+
+    private void closeRemotePlayBridge() {
+        RemotePlayBridge bridge = remotePlayBridge;
+        remotePlayBridge = null;
+        if (bridge != null) {
+            LimeLog.info("Remote Play releasing stream bridge");
+            bridge.closeAsync();
+        }
+    }
+
     private void stopConnection() {
         stopConnection(null);
     }
@@ -4302,6 +4452,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             // EXTENSION DEVELOPMENT [EXT-REMOTE-VOICE] [MODIFIED] BEGIN
             voice.setVisible(connected && !isHidingOverlays);
             // EXTENSION DEVELOPMENT [EXT-REMOTE-VOICE] [MODIFIED] END
+            closeFileTransferQueue();
             UiHelper.notifyHdrWindowStatus(this, false);
             updatePipAutoEnter();
             audioRenderer = null;
@@ -4317,14 +4468,29 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             // we prevent another thread from starting a connection before and
             // during the process of stopping this one.
             final NvConnection connectionToStop = conn;
-            new Thread() {
-                public void run() {
+            final boolean stoppingRemoteStream = remotePlayBridge != null;
+            if (stoppingRemoteStream) {
+                remoteNativeStopPending = true;
+            }
+            new Thread(() -> {
+                try {
                     connectionToStop.stop();
-                    if (afterStop != null) {
-                        runOnUiThread(afterStop);
+                } finally {
+                    if (stoppingRemoteStream || afterStop != null) {
+                        runOnUiThread(() -> {
+                            if (stoppingRemoteStream) {
+                                remoteNativeStopPending = false;
+                                if (remoteTeardownRequested) {
+                                    finishRemotePlayAfterNativeStop();
+                                }
+                            }
+                            if (afterStop != null) {
+                                afterStop.run();
+                            }
+                        });
                     }
                 }
-            }.start();
+            }, "Moonlight stream teardown").start();
         }
         else if (afterStop != null) {
             runOnUiThread(afterStop);
@@ -4347,7 +4513,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
         // Perform a connection test if the failure could be due to a blocked port
         // This does network I/O, so don't do it on the main thread.
-        final int portTestResult = MoonBridge.testClientConnectivity(ServerHelper.CONNECTION_TEST_SERVER, 443, portFlags);
+        final int portTestResult = tailcatSession ? MoonBridge.ML_TEST_RESULT_INCONCLUSIVE :
+                MoonBridge.testClientConnectivity(ServerHelper.CONNECTION_TEST_SERVER, 443, portFlags);
 
         runOnUiThread(new Runnable() {
             @Override
@@ -4363,7 +4530,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
                     String dialogText = getResources().getString(R.string.conn_error_msg) + " " + stage +" (error "+errorCode+")";
 
-                    if (portFlags != 0) {
+                    if (!tailcatSession && portFlags != 0) {
                         dialogText += "\n\n" + getResources().getString(R.string.check_ports_msg) + "\n" +
                                 MoonBridge.stringifyPortFlags(portFlags, "\n");
                     }
@@ -4408,7 +4575,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         // Perform a connection test if the failure could be due to a blocked port
         // This does network I/O, so don't do it on the main thread.
         final int portFlags = MoonBridge.getPortFlagsFromTerminationErrorCode(errorCode);
-        final int portTestResult = MoonBridge.testClientConnectivity(ServerHelper.CONNECTION_TEST_SERVER,443, portFlags);
+        final int portTestResult = tailcatSession ? MoonBridge.ML_TEST_RESULT_INCONCLUSIVE :
+                MoonBridge.testClientConnectivity(ServerHelper.CONNECTION_TEST_SERVER,443, portFlags);
 
         runOnUiThread(new Runnable() {
             @Override
@@ -4470,7 +4638,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                             }
                         }
 
-                        if (portFlags != 0) {
+                        if (!tailcatSession && portFlags != 0) {
                             message += "\n\n" + getResources().getString(R.string.check_ports_msg) + "\n" +
                                     MoonBridge.stringifyPortFlags(portFlags, "\n");
                         }
@@ -4534,6 +4702,11 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     @Override
     public void connectionStarted() {
+        if (!tailcatSession) {
+            InetAddress peer = StreamNetworkPath.decodeEndpoint(MoonBridge.getStreamPeerAddress());
+            ordinaryNetworkAddress = peer == null ? streamHost : peer.getHostAddress();
+            ordinaryNetworkPath = StreamNetworkPath.forEndpoint(this, peer);
+        }
         logSessionInfo("CONNECT", "串流连接已建立");
         if (streamSessionLogger != null) {
             int appliedToleranceMs = MoonBridge.getControlStreamRttToleranceMs();
@@ -5064,12 +5237,60 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     private void renderCurrentPerfOverlay(PerfOverlayStats stats) {
         if (prefConfig.enablePerfOverlayLite) {
             String displayText = buildLitePerfInfo(stats);
-            CharSequence styledDisplayText = applyPerfOverlayColors(displayText);
-            performanceOverlayLite.setText(styledDisplayText);
+            performanceOverlayLite.setText(buildLitePerfDisplay(displayText));
         }
         else {
             renderFullPerfInfo(stats);
         }
+    }
+
+    private StreamNetworkPath.Observation getRemoteNetworkObservation() {
+        RemotePlayBridge bridge = remotePlayBridge;
+        return bridge == null ? StreamNetworkPath.Observation.UNAVAILABLE : bridge.getNetworkPath();
+    }
+
+    private int getNetworkPathLabel(StreamNetworkPath path) {
+        switch (path) {
+            case LAN: return R.string.perf_network_lan;
+            case PUBLIC: return R.string.perf_network_public;
+            case PRIVATE: return R.string.perf_network_private;
+            case VPN: return R.string.perf_network_vpn;
+            case P2P: return R.string.perf_network_p2p;
+            case RELAY: return R.string.perf_network_relay;
+            default: return tailcatSession ? R.string.perf_network_remote_pending : R.string.perf_network_unknown;
+        }
+    }
+
+    private int getNetworkPathColor(StreamNetworkPath path) {
+        switch (path) {
+            case PUBLIC: return Color.rgb(146, 178, 255);
+            case P2P: return Color.rgb(111, 224, 238);
+            case RELAY: return Color.rgb(255, 180, 84);
+            default: return tailcatSession ? Color.rgb(194, 173, 250) : Color.WHITE;
+        }
+    }
+
+    private CharSequence buildLitePerfDisplay(String stats) {
+        CharSequence metrics = applyPerfOverlayColors(stats);
+        StreamNetworkPath path = tailcatSession ? getRemoteNetworkObservation().path
+                : connected ? ordinaryNetworkPath : StreamNetworkPath.UNKNOWN;
+        if (!tailcatSession && path != StreamNetworkPath.PUBLIC) {
+            performanceOverlayLite.setEllipsize(null);
+            return metrics;
+        }
+        int label;
+        switch (path) {
+            case PUBLIC: label = R.string.perf_network_public_short; break;
+            case P2P: label = R.string.perf_network_p2p_short; break;
+            case RELAY: label = R.string.perf_network_relay_short; break;
+            default: label = R.string.perf_network_remote_short; break;
+        }
+        SpannableString marker = new SpannableString(getString(label));
+        marker.setSpan(new ForegroundColorSpan(getNetworkPathColor(path)), 0, marker.length(),
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        // Keep the trailing badge visible when a narrow HUD cannot fit all metrics.
+        performanceOverlayLite.setEllipsize(TextUtils.TruncateAt.START);
+        return TextUtils.concat(metrics, "  ", marker);
     }
 
     private String buildLitePerfInfo(PerfOverlayStats stats) {
@@ -5124,6 +5345,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
         if (stats == null) {
             addPerfRow("状态", "--");
+            addNetworkPerfRows();
             addPerfRow("USB/IP", buildUsbIpStatusText());
             addPerfRow("USB/IP地址", buildUsbIpAddressText(), true);
             finishFullPerfRows();
@@ -5160,7 +5382,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 : "关闭");
         addPerfRow("超分状态", buildUpscaleStatusText());
         addPerfRow("实际渲染链", buildRenderPipelineText());
-        addPerfRow("连接地址", nonEmpty(streamHost, "--"));
+        addNetworkPerfRows();
         addPerfRow("本地时长", buildSessionDurationText());
         addPerfRow("网络延迟", stats.networkLatencyMs > 0
                 ? stats.networkLatencyMs + " ms / 抖动 " + stats.networkLatencyVarianceMs + " ms"
@@ -5186,6 +5408,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         String lastLabel;
         String lastValue;
         boolean lastMultiline;
+        int lastColor = Color.WHITE;
 
         PerfRowHolder(LinearLayout row, TextView labelView, TextView valueView, boolean multiline) {
             this.row = row;
@@ -5202,6 +5425,24 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 row.setVisibility(View.GONE);
             }
         }
+    }
+
+    private void addNetworkPerfRows() {
+        StreamNetworkPath.Observation remote = getRemoteNetworkObservation();
+        StreamNetworkPath path = tailcatSession ? remote.path
+                : connected ? ordinaryNetworkPath : StreamNetworkPath.UNKNOWN;
+        if (path == StreamNetworkPath.RELAY) {
+            String region = remote.relayRegionCode.isEmpty()
+                    ? getString(R.string.perf_network_derp_id, remote.relayRegionId)
+                    : getString(R.string.perf_network_derp_region, remote.relayRegionCode, remote.relayRegionId);
+            addPerfRow(getString(R.string.perf_network_relay_server),
+                    remote.address.isEmpty() ? region : remote.address + "\n" + region);
+        } else {
+            String address = tailcatSession ? remote.address : ordinaryNetworkAddress;
+            addPerfRow(getString(R.string.perf_network_address), nonEmpty(address, "--"));
+        }
+        addPerfRow(getString(R.string.perf_network_status), getString(getNetworkPathLabel(path)), true,
+                getNetworkPathColor(path));
     }
 
     /** Read the service-owned USB/IP state without retaining an old handoff state in the UI. */
@@ -5225,6 +5466,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     /** Wrap overflowing performance values without changing text, font size or the HUD container geometry. */
     private void addPerfRow(String label, String value, boolean wrapValue) {
+        addPerfRow(label, value, wrapValue, Color.WHITE);
+    }
+
+    private void addPerfRow(String label, String value, boolean wrapValue, int color) {
         boolean multiline = wrapValue;
         String safeLabel = label != null ? label : "";
         String normalizedValue = nonEmpty(value, "--");
@@ -5293,6 +5538,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         if (!normalizedValue.equals(holder.lastValue)) {
             holder.lastValue = normalizedValue;
             holder.valueView.setText(applyPerfOverlayColors(normalizedValue));
+        }
+        if (holder.lastColor != color) {
+            holder.lastColor = color;
+            holder.valueView.setTextColor(color);
         }
         fullPerfRowCursor++;
     }
@@ -5637,6 +5886,11 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         }
     }
 
+    /** Returns the mouse and touch mode currently applied to this stream. */
+    public int getCurrentMouseMode() {
+        return currentMouseMode;
+    }
+
     public void switchMouseModel(int which){
         cancelStylusInput();
         currentMouseMode = which;
@@ -5884,7 +6138,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     }
 
     private boolean isBackgroundReconnectCandidate(int errorCode) {
-        if (errorCode == MoonBridge.ML_ERROR_GRACEFUL_TERMINATION ||
+        if (tailcatSession || errorCode == MoonBridge.ML_ERROR_GRACEFUL_TERMINATION ||
                 errorCode == MoonBridge.ML_ERROR_PROTECTED_CONTENT ||
                 errorCode == MoonBridge.ML_ERROR_FRAME_CONVERSION ||
                 isQuitSteamingFlag || isFinishing()) {
@@ -6050,8 +6304,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             audioRenderer.setBackgrounded(true);
         }
 
-        restoreInputGrabAfterBackground = grabbedInput;
         if (grabbedInput) {
+            restoreInputGrabAfterBackground = true;
             setInputGrabState(false);
         }
         if (controllerHandler != null) {
@@ -6133,16 +6387,25 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         releaseBackgroundStreamWakeLock();
         logSessionInfo("LIFECYCLE", "渲染表面已恢复，继续原串流会话");
 
-        if (restoreInputGrabAfterBackground) {
-            restoreInputGrabAfterBackground = false;
-            streamView.postDelayed(() -> {
-                if (activityResumed && connected && !streamSessionBackgrounded && hasWindowFocus()) {
-                    setInputGrabState(true);
-                }
-            }, 150);
-        }
-
+        scheduleBackgroundInputRestore();
         restartMicAfterBackgroundIfNeeded();
+    }
+
+    private void scheduleBackgroundInputRestore() {
+        if (restoreInputGrabAfterBackground) {
+            backgroundReconnectHandler.removeCallbacks(restoreBackgroundInput);
+            backgroundReconnectHandler.postDelayed(restoreBackgroundInput, 150);
+        }
+    }
+
+    private void restoreBackgroundInputIfReady() {
+        // Keep the restore pending if the window has not regained focus yet.
+        if (restoreInputGrabAfterBackground && activityResumed && connected &&
+                !streamSessionBackgrounded && !isFinishing() && hasWindowFocus()) {
+            setInputGrabState(true);
+            restoreInputGrabAfterBackground = false;
+            logSessionInfo("LIFECYCLE", "串流页面恢复焦点，已恢复输入");
+        }
     }
 
     private void restartMicAfterBackgroundIfNeeded() {
@@ -6353,6 +6616,92 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     }
 
     private GameMenuFragment dialogGameMenu;
+
+    /** Own transfer work for as long as the current stream remains connected. */
+    public FileTransferQueue getFileTransferQueue() {
+        if (fileTransferQueue == null && connected) {
+            String hostId = getIntent().getStringExtra(EXTRA_PC_UUID);
+            fileTransferQueue = new FileTransferQueue(getApplicationContext(), this::requestFileTransfer,
+                    () -> getRemoteNetworkObservation().path == StreamNetworkPath.RELAY, hostId);
+        }
+        return fileTransferQueue;
+    }
+
+    private void closeFileTransferQueue() {
+        if (fileTransferQueue != null) {
+            fileTransferQueue.close();
+            fileTransferQueue = null;
+        }
+    }
+
+    /** Use the same paired endpoint as the active stream, reusing the HTTP instance across chunks. */
+    public byte[] requestFileTransfer(String action, Map<String, String> arguments, byte[] postBody)
+            throws IOException {
+        Map<String, String> query;
+        if (arguments != null && arguments.containsKey("trace")) {
+            query = arguments;
+        } else {
+            query = arguments == null ? new HashMap<>() : new HashMap<>(arguments);
+            query.put("trace", UUID.randomUUID().toString());
+        }
+        long started = SystemClock.elapsedRealtime();
+        try {
+            byte[] result = getPairedExtensionHttp().requestFileTransfer(action, query, postBody,
+                    failure -> logFileRequest(action, query, started,
+                            "retrying:" + FileTransferQueue.diagnosticError(failure)));
+            if ("info".equals(action) || "list".equals(action)) {
+                logFileRequest(action, query, started, "ok");
+            }
+            return result;
+        } catch (IOException failure) {
+            logFileRequest(action, query, started, FileTransferQueue.diagnosticError(failure));
+            throw failure;
+        }
+    }
+
+    private void logFileRequest(String action, Map<String, String> query, long started, String result) {
+        String offset = query.get("offset");
+        StreamLogStore.recordFeatureEvent(this, "FILE_TRANSFER", "trace=" + query.get("trace")
+                + " stage=" + action + " offset=" + (offset == null ? "0" : offset) + " result=" + result
+                + " elapsed_ms=" + (SystemClock.elapsedRealtime() - started));
+    }
+
+    private synchronized NvHTTP getPairedExtensionHttp() throws IOException {
+        StreamReqBean request = streamReqBean;
+        if (!connected || request == null || request.getServerCert() == null) {
+            throw new IOException(getString(R.string.file_transfer_unavailable_session));
+        }
+        if (pairedExtensionHttp == null) {
+            pairedExtensionHttp = new NvHTTP(request.getActiveAddress(), request.getHttpsPort(),
+                    request.getUniqueId(), request.getServerCert(), request.getCryptoProvider());
+        }
+        return pairedExtensionHttp;
+    }
+
+    /** Retain the game menu while an Android document picker or viewer covers the stream. */
+    public boolean startFileTransferActivity(Intent intent) {
+        if (fileTransferExternalActivity || isFinishing()) return false;
+        try {
+            fileTransferExternalActivity = true;
+            startActivityForResult(intent, FILE_TRANSFER_ACTIVITY_REQUEST);
+            return true;
+        } catch (ActivityNotFoundException | SecurityException error) {
+            fileTransferExternalActivity = false;
+            return false;
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != FILE_TRANSFER_ACTIVITY_REQUEST) return;
+
+        fileTransferExternalActivity = false;
+        android.app.Fragment panel = getFragmentManager().findFragmentByTag(GameFileTransferFragment.TAG);
+        if (panel instanceof GameFileTransferFragment && connected) {
+            ((GameFileTransferFragment) panel).onExternalActivityResult(resultCode, data);
+        }
+    }
     @Override
     public void showGameMenu() {
         cancelStylusInput();
@@ -6366,6 +6715,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         setVideoZoomInputSuppressed(true);
         if (controllerHandler != null) {
             controllerHandler.setGameMenuVisible(true);
+        }
+        if (imeKeyboardExtensionController != null) {
+            imeKeyboardExtensionController.cancelKeyboardShow();
         }
         dialogGameMenu=new GameMenuFragment();
         dialogGameMenu.setWidth(UiHelper.dpToPx(this,364));
@@ -6553,6 +6905,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         activeExternalDisplayId = display.getDisplayId();
         logSessionInfo("DISPLAY", "渲染画面正在迁移到外接显示器：" + describeDisplay(display));
 
+        if (imeKeyboardExtensionController != null) {
+            imeKeyboardExtensionController.clearVideoOffset();
+        }
         configureExternalRenderView(renderView, display, newPresentation);
         ViewParent parent = renderView.getParent();
         if (parent instanceof ViewGroup) {
@@ -6974,6 +7329,16 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     }
 
     private void emitSessionTelemetry() {
+        if (tailcatSession && connected && streamSessionLogger != null) {
+            StreamNetworkPath path = getRemoteNetworkObservation().path;
+            if (lastLoggedRemotePath != path) {
+                String fields = "stage=path previous=" + (lastLoggedRemotePath == null ? "none" : lastLoggedRemotePath.name())
+                        + " current=" + path.name();
+                logSessionInfo("REMOTE_PLAY", fields);
+                StreamLogStore.recordFeatureEvent(this, "REMOTE_PLAY", fields);
+                lastLoggedRemotePath = path;
+            }
+        }
         StreamTelemetryReporter reporter = streamTelemetryReporter;
         PerfOverlayStats stats = latestSessionPerfStats;
         if (reporter == null || stats == null) {
@@ -7157,6 +7522,128 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         }
     }
 
+    /** Copy plain text once in the selected direction for the current streaming session. */
+    public void syncClipboard(boolean toPc) {
+        if (!activityResumed || !connected) {
+            showClipboardStatus(R.string.clipboard_sync_session_unavailable);
+            return;
+        }
+        if (clipboardRequestInProgress) {
+            showClipboardStatus(R.string.clipboard_sync_in_progress);
+            return;
+        }
+        ClipboardManager clipboard = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+        if (clipboard == null) {
+            showClipboardStatus(R.string.clipboard_sync_failed);
+            return;
+        }
+        String text = null;
+        if (toPc) {
+            try {
+                ClipData clip = clipboard.getPrimaryClip();
+                if (clip == null || clip.getItemCount() == 0 ||
+                        !clip.getDescription().hasMimeType(ClipDescription.MIMETYPE_TEXT_PLAIN)) {
+                    showClipboardStatus(R.string.clipboard_sync_phone_empty);
+                    return;
+                }
+                CharSequence currentText = clip.getItemAt(0).getText();
+                if (currentText == null || currentText.length() == 0) {
+                    showClipboardStatus(R.string.clipboard_sync_phone_empty);
+                    return;
+                }
+                text = currentText.toString();
+            } catch (SecurityException error) {
+                showClipboardStatus(R.string.clipboard_sync_failed);
+                return;
+            }
+        }
+        String outgoing = text;
+        StreamReqBean request = streamReqBean;
+        clipboardRequestInProgress = true;
+        new Thread(() -> {
+            try {
+                String incoming = getPairedExtensionHttp().requestClipboard(outgoing);
+                runOnUiThread(() -> {
+                    clipboardRequestInProgress = false;
+                    if (!canApplyClipboardResult(request)) {
+                        return;
+                    }
+                    if (!toPc) {
+                        try {
+                            clipboard.setPrimaryClip(ClipData.newPlainText(getString(R.string.clipboard_sync_name), incoming));
+                        } catch (SecurityException error) {
+                            logClipboardResult(false, "clipboard_write_failed");
+                            showClipboardStatus(R.string.clipboard_sync_failed);
+                            return;
+                        }
+                    }
+                    logClipboardResult(toPc, "ok");
+                    showClipboardStatus(toPc ? R.string.clipboard_sync_sent : R.string.clipboard_sync_received);
+                });
+            } catch (IOException error) {
+                String reason = clipboardError(error);
+                logClipboardResult(toPc, reason);
+                runOnUiThread(() -> {
+                    clipboardRequestInProgress = false;
+                    if (!canApplyClipboardResult(request)) {
+                        return;
+                    }
+                    switch (reason) {
+                        case "unsupported":
+                            StarCoreFeatureGuide.show(this, R.string.clipboard_sync_name);
+                            break;
+                        case "clipboard_empty":
+                            showClipboardStatus(R.string.clipboard_sync_pc_empty);
+                            break;
+                        case "clipboard_too_large":
+                            showClipboardStatus(R.string.clipboard_sync_too_large);
+                            break;
+                        case "clipboard_busy":
+                            showClipboardStatus(R.string.clipboard_sync_pc_busy);
+                            break;
+                        case "clipboard_session_unavailable":
+                            showClipboardStatus(R.string.clipboard_sync_session_unavailable);
+                            break;
+                        default:
+                            showClipboardStatus(R.string.clipboard_sync_failed);
+                    }
+                });
+            }
+        }, "ClipboardSync").start();
+    }
+
+    private boolean canApplyClipboardResult(StreamReqBean request) {
+        return request == streamReqBean && connected && activityResumed && !isFinishing() && !isDestroyed();
+    }
+
+    private static String clipboardError(IOException error) {
+        if (error instanceof HostFileTransferException) {
+            HostFileTransferException host = (HostFileTransferException) error;
+            switch (host.getReason()) {
+                case "unsupported":
+                case "clipboard_empty":
+                case "clipboard_busy":
+                case "clipboard_too_large":
+                case "clipboard_invalid_text":
+                case "clipboard_session_unavailable":
+                case "clipboard_unavailable":
+                    return host.getReason();
+                default:
+                    return "http_" + host.getStatusCode();
+            }
+        }
+        return error.getClass().getSimpleName();
+    }
+
+    private void logClipboardResult(boolean toPc, String result) {
+        StreamLogStore.recordFeatureEvent(this, "CLIPBOARD",
+                "direction=" + (toPc ? "to_pc" : "to_phone") + " result=" + result);
+    }
+
+    private void showClipboardStatus(int message) {
+        Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
+    }
+
     public void sendClipboardText(){
         if(conn==null){
             return;
@@ -7294,7 +7781,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     //开启关闭 麦克风
     public void switchMic(){
         // EXTENSION DEVELOPMENT [EXT-REMOTE-VOICE] [MODIFIED] BEGIN
-        if (conn == null || micToggleInFlight || voice.isBusy()) {
+        if (conn == null || micToggleInFlight || awaitingRecordAudioPermission || voice.isBusy()) {
         // EXTENSION DEVELOPMENT [EXT-REMOTE-VOICE] [MODIFIED] END
             return;
         }
@@ -7311,30 +7798,30 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             return;
         }
 
-        if (!isRecordAudioPermissionGranted()) {
-            if (awaitingRecordAudioPermission) {
-                return;
-            }
-
-            pendingMicToggleAfterPermission = true;
-            awaitingRecordAudioPermission = true;
-            requestPermissions(new String[] {Manifest.permission.RECORD_AUDIO}, REQUEST_RECORD_AUDIO_PERMISSION);
-            return;
-        }
-
+        boolean canRecord = isRecordAudioPermissionGranted();
         micToggleInFlight = true;
         final NvConnection currentConn = conn;
         new Thread(() -> {
-            boolean started = currentConn.startMicUplink();
+            boolean ready = canRecord ? currentConn.startMicUplink() : currentConn.prepareMicUplink();
+            boolean unsupported = currentConn.isMicUplinkUnsupported();
             String message = currentConn.getLastMicUplinkMessage();
             runOnUiThread(() -> {
                 micToggleInFlight = false;
-                if (started) {
-                    micStatus = 1;
-                } else {
-                    micStatus = 0;
+                if (conn != currentConn || !connected || isFinishing()) {
+                    return;
+                }
+                if (!ready && unsupported) {
+                    StarCoreFeatureGuide.show(this, R.string.mic_uplink_feature_name);
+                    return;
+                }
+                if (ready && !canRecord) {
+                    pendingMicToggleAfterPermission = true;
+                    awaitingRecordAudioPermission = true;
+                    requestPermissions(new String[] {Manifest.permission.RECORD_AUDIO}, REQUEST_RECORD_AUDIO_PERMISSION);
+                    return;
                 }
 
+                micStatus = ready ? 1 : 0;
                 if (message != null && !message.isEmpty()) {
                     Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
                 }
