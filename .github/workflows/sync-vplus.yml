@@ -1,7 +1,9 @@
 name: Sync Moonlight upstreams
 on:
   schedule:
-    - cron: '17 * * * *'
+    # GitHub drops scheduled runs under load, especially near the top of the hour.
+    # Editing this line also re-registers the schedule after GitHub stops firing it.
+    - cron: '23 */2 * * *'
   workflow_dispatch:
 
 permissions:
@@ -37,29 +39,41 @@ jobs:
           git fetch --no-tags "https://github.com/$UPSTREAM.git" refs/heads/master
           source=$(git rev-parse FETCH_HEAD)
           if git merge-base --is-ancestor "$source" HEAD; then exit 0; fi
-          if ! git merge --no-ff --no-edit "$source"; then
-            conflicts=$(git diff --name-only --diff-filter=U)
-            git merge --abort
-            # Upstream commits may carry workflow files that differ from ours, and
-            # GITHUB_TOKEN cannot push those, so report the conflict instead of
-            # pushing a topic branch.
+
+          # Write a manual-merge recipe to the run summary and fail the job.
+          report() {
             {
-              echo "### Upstream changes conflict with \`$BRANCH\`"
+              echo "### $1"
               echo "Upstream: https://github.com/$UPSTREAM/commit/$source"
               echo
-              echo "Conflicted files:"
+              echo "$2"
               echo '```'
-              echo "$conflicts"
+              echo "$3"
               echo '```'
               echo "Resolve locally:"
               echo '```bash'
               echo "git checkout $BRANCH && git pull"
               echo "git fetch --no-tags https://github.com/$UPSTREAM.git $source"
               echo "git merge --no-ff --no-edit $source"
+              echo "git push origin $BRANCH"
               echo '```'
             } >> "$GITHUB_STEP_SUMMARY"
-            echo "::error::Upstream $UPSTREAM@$source conflicts with $BRANCH in: $(echo $conflicts)"
+            echo "::error::$1 ($UPSTREAM@$source)"
             exit 1
+          }
+
+          if ! git merge --no-ff --no-edit "$source"; then
+            conflicts=$(git diff --name-only --diff-filter=U)
+            git merge --abort
+            report "Upstream changes conflict with \`$BRANCH\`" "Conflicted files:" "$conflicts"
           fi
+
+          # GITHUB_TOKEN cannot push commits that touch workflow files, so upstream
+          # CI changes must be merged and pushed locally.
+          workflows=$(git log -m --format= --name-only "HEAD^1..$source" -- .github/workflows | sort -u)
+          if [ -n "$workflows" ]; then
+            report "Upstream changed workflow files; GITHUB_TOKEN cannot push them to \`$BRANCH\`" "Workflow files changed upstream:" "$workflows"
+          fi
+
           git push origin "HEAD:refs/heads/$BRANCH"
           gh workflow run personal-release.yml --ref "$BRANCH"
