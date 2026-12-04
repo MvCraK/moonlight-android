@@ -1,15 +1,24 @@
 {
   "packageName": "com.mvcrak.moonlight.vplus",
   "latest": {
-    "versionCode": 2782,
-    "versionName": "12.18",
-    "commit": "55a27142322ce2c80d6a41d40f6ba9c24101af84",
-    "size": 37556186,
-    "sha256": "bd09dfb307cf682e53cca04ef8162fcc4b7f9cc30b4c9cf9b188acf92874d70a",
-    "apkUrl": "https://github.com/MvCraK/moonlight-android/releases/download/vplus-2782/vplus-2782.apk",
-    "notes": "ci(personal): stage pinned strict EasyTier JNI for V+ release builds"
+    "versionCode": 2783,
+    "versionName": "12.18-rc3",
+    "commit": "2874de0967e220be54ec698823f73e99458a7d8b",
+    "size": 29921206,
+    "sha256": "4d14e8570acad276cce5ef3cbe0cae869e070d4146fdd48a5a48b9bf4f573135",
+    "apkUrl": "https://github.com/MvCraK/moonlight-android/releases/download/vplus-2783/vplus-2783.apk",
+    "notes": "Merge commit '6597bbda46eda07f1c31c9fb97151605a4eab8a6' into vplus"
   },
   "history": [
+    {
+      "versionCode": 2782,
+      "versionName": "12.18",
+      "commit": "55a27142322ce2c80d6a41d40f6ba9c24101af84",
+      "size": 37556186,
+      "sha256": "bd09dfb307cf682e53cca04ef8162fcc4b7f9cc30b4c9cf9b188acf92874d70a",
+      "apkUrl": "https://github.com/MvCraK/moonlight-android/releases/download/vplus-2782/vplus-2782.apk",
+      "notes": "ci(personal): stage pinned strict EasyTier JNI for V+ release builds"
+    },
     {
       "versionCode": 2780,
       "versionName": "12.15.33",
