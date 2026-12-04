@@ -1,15 +1,24 @@
 {
   "packageName": "com.mvcrak.moonlight.vplus",
   "latest": {
-    "versionCode": 2780,
-    "versionName": "12.15.33",
-    "commit": "7523e0b1fd18771b790d4aef019ddbd379220e5a",
-    "size": 30670720,
-    "sha256": "415f282ee1262c856ed864f5e7d0d361c9a1112b39f779874b6e597dd57ebbaa",
-    "apkUrl": "https://github.com/MvCraK/moonlight-android/releases/download/vplus-2780/vplus-2780.apk",
-    "notes": "fix(stream): use STREAM_CFG_REMOTE and 1280B packets for cross-subnet private hosts"
+    "versionCode": 2782,
+    "versionName": "12.18",
+    "commit": "55a27142322ce2c80d6a41d40f6ba9c24101af84",
+    "size": 37556186,
+    "sha256": "bd09dfb307cf682e53cca04ef8162fcc4b7f9cc30b4c9cf9b188acf92874d70a",
+    "apkUrl": "https://github.com/MvCraK/moonlight-android/releases/download/vplus-2782/vplus-2782.apk",
+    "notes": "ci(personal): stage pinned strict EasyTier JNI for V+ release builds"
   },
   "history": [
+    {
+      "versionCode": 2780,
+      "versionName": "12.15.33",
+      "commit": "7523e0b1fd18771b790d4aef019ddbd379220e5a",
+      "size": 30670720,
+      "sha256": "415f282ee1262c856ed864f5e7d0d361c9a1112b39f779874b6e597dd57ebbaa",
+      "apkUrl": "https://github.com/MvCraK/moonlight-android/releases/download/vplus-2780/vplus-2780.apk",
+      "notes": "fix(stream): use STREAM_CFG_REMOTE and 1280B packets for cross-subnet private hosts"
+    },
     {
       "versionCode": 2779,
       "versionName": "12.15.33",
