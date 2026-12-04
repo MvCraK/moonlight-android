@@ -43,9 +43,14 @@ jobs:
       - run: echo "AUDIO_HAPTICS_SDK_DIR=$GITHUB_WORKSPACE/.deps/haptics" >> "$GITHUB_ENV"
       - id: version
         run: echo "code=$(git rev-list --first-parent --count HEAD)" >> "$GITHUB_OUTPUT"
+      # Upstream's release check requires the pinned strict EasyTier JNI in the APK.
+      - name: Stage pinned strict EasyTier JNI
+        run: python3 .github/release/strict_easytier.py stage "$RUNNER_TEMP/strict-easytier" "$GITHUB_ENV"
       - run: |
           rustup target add aarch64-linux-android armv7-linux-androideabi
           sh gradlew -PpersonalVersionCode=${{ steps.version.outputs.code }} :app:assembleNonRootRelease
+      - name: Check packaged strict EasyTier JNI
+        run: python3 .github/release/strict_easytier.py verify app/build/outputs/apk/nonRoot/release/*-unsigned.apk
       - uses: actions/upload-artifact@v4
         with:
           name: unsigned-APK
