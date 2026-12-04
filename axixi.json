@@ -1,15 +1,24 @@
 {
   "packageName": "com.mvcrak.moonlight.axixi",
   "latest": {
-    "versionCode": 2217,
-    "versionName": "26.11.07",
-    "commit": "eaa1df4a94414eb8722fcef3caa07b63180d80b1",
-    "size": 12546475,
-    "sha256": "6e1d25d56f0ec49c3daf1f2d47808dab83bc4155eca6f71cd0c72b184329c99e",
-    "apkUrl": "https://github.com/MvCraK/moonlight-android/releases/download/axixi-2217/axixi-2217.apk",
-    "notes": "fix(network): use STREAM_CFG_REMOTE and 1280B packet size for cross-subnet private hosts"
+    "versionCode": 2219,
+    "versionName": "26.12.02",
+    "commit": "c05ebf3cbdc5100ad42ce79388717a576a16ab75",
+    "size": 18888020,
+    "sha256": "9416aa76862de81a92bcb143ce40d4f4ade86ad06ad82de379396842822837a3",
+    "apkUrl": "https://github.com/MvCraK/moonlight-android/releases/download/axixi-2219/axixi-2219.apk",
+    "notes": "ci(sync): re-register schedule every 2h and report upstream workflow changes"
   },
   "history": [
+    {
+      "versionCode": 2217,
+      "versionName": "26.11.07",
+      "commit": "eaa1df4a94414eb8722fcef3caa07b63180d80b1",
+      "size": 12546475,
+      "sha256": "6e1d25d56f0ec49c3daf1f2d47808dab83bc4155eca6f71cd0c72b184329c99e",
+      "apkUrl": "https://github.com/MvCraK/moonlight-android/releases/download/axixi-2217/axixi-2217.apk",
+      "notes": "fix(network): use STREAM_CFG_REMOTE and 1280B packet size for cross-subnet private hosts"
+    },
     {
       "versionCode": 2216,
       "versionName": "26.11.07",
