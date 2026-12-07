@@ -1,15 +1,24 @@
 {
   "packageName": "com.mvcrak.moonlight.axixi",
   "latest": {
-    "versionCode": 2219,
+    "versionCode": 2220,
     "versionName": "26.12.02",
-    "commit": "c05ebf3cbdc5100ad42ce79388717a576a16ab75",
-    "size": 18888020,
-    "sha256": "9416aa76862de81a92bcb143ce40d4f4ade86ad06ad82de379396842822837a3",
-    "apkUrl": "https://github.com/MvCraK/moonlight-android/releases/download/axixi-2219/axixi-2219.apk",
-    "notes": "ci(sync): re-register schedule every 2h and report upstream workflow changes"
+    "commit": "1aadac6be8ab3492c481cc996aeea5ba5ef3566e",
+    "size": 18892116,
+    "sha256": "c9394b2a49e383390ec943b35bbc769e4fa4a870102141a4ade984c012ec4159",
+    "apkUrl": "https://github.com/MvCraK/moonlight-android/releases/download/axixi-2220/axixi-2220.apk",
+    "notes": "Merge commit 'cfcb599afd3c990b42aba23ceb9123e7544b3cce'"
   },
   "history": [
+    {
+      "versionCode": 2219,
+      "versionName": "26.12.02",
+      "commit": "c05ebf3cbdc5100ad42ce79388717a576a16ab75",
+      "size": 18888020,
+      "sha256": "9416aa76862de81a92bcb143ce40d4f4ade86ad06ad82de379396842822837a3",
+      "apkUrl": "https://github.com/MvCraK/moonlight-android/releases/download/axixi-2219/axixi-2219.apk",
+      "notes": "ci(sync): re-register schedule every 2h and report upstream workflow changes"
+    },
     {
       "versionCode": 2217,
       "versionName": "26.11.07",
