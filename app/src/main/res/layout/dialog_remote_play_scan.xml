@@ -15,7 +15,7 @@
         android:textSize="18sp"
         android:textStyle="bold" />
 
-    <SurfaceView
+    <TextureView
         android:id="@+id/remotePlayScanPreview"
         android:layout_width="match_parent"
         android:layout_height="240dp"

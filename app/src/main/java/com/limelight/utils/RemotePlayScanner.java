@@ -5,13 +5,17 @@ import android.app.AlertDialog;
 import android.app.Dialog;
 import android.app.DialogFragment;
 import android.content.pm.PackageManager;
+import android.content.res.Configuration;
+import android.graphics.Matrix;
+import android.graphics.Rect;
+import android.graphics.SurfaceTexture;
 import android.hardware.Camera;
 import android.os.Build;
 import android.os.Bundle;
 import android.view.Surface;
-import android.view.SurfaceHolder;
-import android.view.SurfaceView;
+import android.view.TextureView;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.Toast;
 
 import com.google.zxing.BarcodeFormat;
@@ -30,9 +34,13 @@ import java.util.Collections;
 
 /** In-app QR scanner for Remote Play invitations and StarCore LAN pairing. */
 @SuppressWarnings("deprecation")
-public final class RemotePlayScanner extends DialogFragment implements SurfaceHolder.Callback {
+public final class RemotePlayScanner extends DialogFragment implements TextureView.SurfaceTextureListener {
     private Camera camera;
-    private SurfaceHolder surface;
+    private TextureView preview;
+    private Camera.Size previewSize;
+    private boolean previewAxesSwapped;
+    private Rect previewCrop;
+    private int cameraDisplayRotation;
     public interface Result {
         void accept(String invitation);
     }
@@ -58,10 +66,9 @@ public final class RemotePlayScanner extends DialogFragment implements SurfaceHo
             android.widget.TextView title = content.findViewById(R.id.remotePlayScanTitle);
             title.setText(R.string.qr_pair_scan);
         }
-        SurfaceView preview = content.findViewById(R.id.remotePlayScanPreview);
-        preview.getLayoutParams().height = Math.min(UiHelper.dpToPx(getActivity(), 300),
-                getResources().getDisplayMetrics().heightPixels / 2);
-        preview.getHolder().addCallback(this);
+        preview = content.findViewById(R.id.remotePlayScanPreview);
+        updatePreviewViewportHeight();
+        preview.setSurfaceTextureListener(this);
         cancel = content.findViewById(R.id.remotePlayScanCancel);
         cancel.setOnClickListener(v -> dismiss());
         return AppDialog.createCustomDialog(getActivity(), content, true);
@@ -75,8 +82,58 @@ public final class RemotePlayScanner extends DialogFragment implements SurfaceHo
 
     @Override
     public void onDestroyView() {
+        closeCamera();
+        if (preview != null) {
+            preview.setSurfaceTextureListener(null);
+        }
         cancel = null;
+        preview = null;
         super.onDestroyView();
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        if (preview != null) {
+            updatePreviewViewportHeight();
+        }
+        if (camera != null && getActivity().getWindowManager().getDefaultDisplay().getRotation()
+                != cameraDisplayRotation) {
+            closeCamera();
+            openCamera();
+        }
+    }
+
+    private void updatePreviewViewportHeight() {
+        int height = Math.min(UiHelper.dpToPx(getActivity(), 300),
+                getResources().getDisplayMetrics().heightPixels / 2);
+        ViewGroup.LayoutParams params = preview.getLayoutParams();
+        if (params.height != height) {
+            params.height = height;
+            preview.setLayoutParams(params);
+        }
+    }
+
+    private void updatePreviewTransform() {
+        if (preview == null || previewSize == null || preview.getWidth() == 0 || preview.getHeight() == 0) {
+            return;
+        }
+        int width = preview.getWidth();
+        int height = preview.getHeight();
+        int orientedWidth = previewAxesSwapped ? previewSize.height : previewSize.width;
+        int orientedHeight = previewAxesSwapped ? previewSize.width : previewSize.height;
+        double scale = Math.max((double) width / orientedWidth, (double) height / orientedHeight);
+        Matrix transform = new Matrix();
+        transform.setScale((float) (scale * orientedWidth / width), (float) (scale * orientedHeight / height),
+                width / 2f, height / 2f);
+        preview.setTransform(transform);
+
+        // Frame callbacks use sensor coordinates. Use the same centered crop for decoding.
+        int cropWidth = Math.max(1, (int) Math.round((previewAxesSwapped ? height : width) / scale));
+        int cropHeight = Math.max(1, (int) Math.round((previewAxesSwapped ? width : height) / scale));
+        int left = (previewSize.width - cropWidth) / 2;
+        int top = (previewSize.height - cropHeight) / 2;
+        previewCrop = new Rect(left, top, left + cropWidth, top + cropHeight);
     }
 
     @Override
@@ -109,8 +166,7 @@ public final class RemotePlayScanner extends DialogFragment implements SurfaceHo
     }
 
     @Override
-    public void surfaceCreated(SurfaceHolder holder) {
-        surface = holder;
+    public void onSurfaceTextureAvailable(SurfaceTexture texture, int width, int height) {
         if (isResumed() && (Build.VERSION.SDK_INT < Build.VERSION_CODES.M ||
                 getActivity().checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)) {
             openCamera();
@@ -118,13 +174,18 @@ public final class RemotePlayScanner extends DialogFragment implements SurfaceHo
     }
 
     @Override
-    public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {}
+    public void onSurfaceTextureSizeChanged(SurfaceTexture texture, int width, int height) {
+        updatePreviewTransform();
+    }
 
     @Override
-    public void surfaceDestroyed(SurfaceHolder holder) {
+    public boolean onSurfaceTextureDestroyed(SurfaceTexture texture) {
         closeCamera();
-        surface = null;
+        return true;
     }
+
+    @Override
+    public void onSurfaceTextureUpdated(SurfaceTexture texture) {}
 
     @Override
     public void onPause() {
@@ -133,7 +194,7 @@ public final class RemotePlayScanner extends DialogFragment implements SurfaceHo
     }
 
     private void openCamera() {
-        if (surface == null || camera != null || getActivity() == null) {
+        if (preview == null || !preview.isAvailable() || camera != null || getActivity() == null) {
             return;
         }
         try {
@@ -148,20 +209,24 @@ public final class RemotePlayScanner extends DialogFragment implements SurfaceHo
             }
             Camera.getCameraInfo(cameraId, info);
             camera = Camera.open(cameraId);
-            int rotation = getActivity().getWindowManager().getDefaultDisplay().getRotation();
-            int degrees = rotation == Surface.ROTATION_90 ? 90 : rotation == Surface.ROTATION_180 ? 180
-                    : rotation == Surface.ROTATION_270 ? 270 : 0;
-            int orientation = (info.orientation - degrees + 360) % 360;
-            camera.setDisplayOrientation(info.facing == Camera.CameraInfo.CAMERA_FACING_FRONT
-                    ? (720 - info.orientation - degrees) % 360 : orientation);
+            cameraDisplayRotation = getActivity().getWindowManager().getDefaultDisplay().getRotation();
+            int degrees = cameraDisplayRotation == Surface.ROTATION_90 ? 90
+                    : cameraDisplayRotation == Surface.ROTATION_180 ? 180
+                    : cameraDisplayRotation == Surface.ROTATION_270 ? 270 : 0;
+            int orientation = info.facing == Camera.CameraInfo.CAMERA_FACING_FRONT
+                    ? (720 - info.orientation - degrees) % 360 : (info.orientation - degrees + 360) % 360;
+            camera.setDisplayOrientation(orientation);
             Camera.Parameters parameters = camera.getParameters();
             if (parameters.getSupportedFocusModes().contains(Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE)) {
                 parameters.setFocusMode(Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE);
                 camera.setParameters(parameters);
             }
-            camera.setPreviewDisplay(surface);
+            Camera.Size size = camera.getParameters().getPreviewSize();
+            previewSize = size;
+            previewAxesSwapped = orientation == 90 || orientation == 270;
+            updatePreviewTransform();
+            camera.setPreviewTexture(preview.getSurfaceTexture());
             camera.startPreview();
-            Camera.Size size = parameters.getPreviewSize();
             MultiFormatReader reader = new MultiFormatReader();
             reader.setHints(Collections.singletonMap(DecodeHintType.POSSIBLE_FORMATS,
                     Collections.singletonList(BarcodeFormat.QR_CODE)));
@@ -177,11 +242,16 @@ public final class RemotePlayScanner extends DialogFragment implements SurfaceHo
             if (camera != source || activity == null) {
                 return;
             }
+            Rect crop = previewCrop;
+            if (crop == null) {
+                readFrame(active, reader, size);
+                return;
+            }
             new Thread(() -> {
                 String value = null;
                 try {
                     PlanarYUVLuminanceSource luminance = new PlanarYUVLuminanceSource(data,
-                            size.width, size.height, 0, 0, size.width, size.height, false);
+                            size.width, size.height, crop.left, crop.top, crop.width(), crop.height(), false);
                     value = reader.decodeWithState(new BinaryBitmap(new HybridBinarizer(luminance))).getText();
                 } catch (ReaderException ignored) {
                     // Continue scanning until a Remote Play invitation is found.
@@ -214,6 +284,8 @@ public final class RemotePlayScanner extends DialogFragment implements SurfaceHo
     }
 
     private void closeCamera() {
+        previewSize = null;
+        previewCrop = null;
         if (camera != null) {
             camera.release();
             camera = null;
