@@ -1922,12 +1922,26 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         return true;
     }
 
+    private void cancelGrabbedInput() {
+        cancelStylusInput();
+        cancelMouseMiddleButtonFallback();
+        if (controllerHandler != null) {
+            controllerHandler.releaseSystemTouchpads();
+        }
+    }
+
+    @Override
+    public void onPointerCaptureChanged(boolean hasCapture) {
+        if (!hasCapture && controllerHandler != null) {
+            controllerHandler.releaseSystemTouchpads();
+        }
+    }
+
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         if (!hasFocus) {
-            cancelStylusInput();
-            cancelMouseMiddleButtonFallback();
+            cancelGrabbedInput();
         }
 
         // EXTENSION DEVELOPMENT [EXT-IME-ACCESSORY-BAR] [MODIFIED] BEGIN
@@ -2564,8 +2578,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     private void setInputGrabState(boolean grab) {
         if (!grab) {
-            cancelStylusInput();
-            cancelMouseMiddleButtonFallback();
+            cancelGrabbedInput();
         }
         // Grab/ungrab the mouse cursor
         if (grab) {
