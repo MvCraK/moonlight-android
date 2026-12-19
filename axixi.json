@@ -1,15 +1,24 @@
 {
   "packageName": "com.mvcrak.moonlight.axixi",
   "latest": {
-    "versionCode": 2220,
-    "versionName": "26.12.02",
-    "commit": "1aadac6be8ab3492c481cc996aeea5ba5ef3566e",
-    "size": 18892116,
-    "sha256": "c9394b2a49e383390ec943b35bbc769e4fa4a870102141a4ade984c012ec4159",
-    "apkUrl": "https://github.com/MvCraK/moonlight-android/releases/download/axixi-2220/axixi-2220.apk",
-    "notes": "Merge commit 'cfcb599afd3c990b42aba23ceb9123e7544b3cce'"
+    "versionCode": 2222,
+    "versionName": "26.12.16",
+    "commit": "bd6ca5c679aac9661be7485e294da0dc009c2cd1",
+    "size": 18924996,
+    "sha256": "80fe00a1c8d1ca6c60d7f544958cbaee62ed77327e07b87dfa67deb8e050b0c1",
+    "apkUrl": "https://github.com/MvCraK/moonlight-android/releases/download/axixi-2222/axixi-2222.apk",
+    "notes": "ci(sync): 支持 SYNC_TOKEN 推送上游 workflow 改动，并与 Qt 仓库互查定时任务"
   },
   "history": [
+    {
+      "versionCode": 2220,
+      "versionName": "26.12.02",
+      "commit": "1aadac6be8ab3492c481cc996aeea5ba5ef3566e",
+      "size": 18892116,
+      "sha256": "c9394b2a49e383390ec943b35bbc769e4fa4a870102141a4ade984c012ec4159",
+      "apkUrl": "https://github.com/MvCraK/moonlight-android/releases/download/axixi-2220/axixi-2220.apk",
+      "notes": "Merge commit 'cfcb599afd3c990b42aba23ceb9123e7544b3cce'"
+    },
     {
       "versionCode": 2219,
       "versionName": "26.12.02",
