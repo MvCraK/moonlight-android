@@ -16,8 +16,12 @@ import android.view.View;
 // is unavailable on this system (ex: DeX, ChromeOS)
 @TargetApi(Build.VERSION_CODES.O)
 public class AndroidNativePointerCaptureProvider extends AndroidPointerIconCaptureProvider implements InputManager.InputDeviceListener {
+    private static final AbsolutePointerCapture absoluteCapture =
+            new AbsolutePointerCapture(Build.VERSION.SDK_INT, View.class);
     private final InputManager inputManager;
     private final View targetView;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final Runnable recapture = this::requestCaptureIfReady;
 
     public AndroidNativePointerCaptureProvider(Activity activity, View targetView) {
         super(activity, targetView);
@@ -65,6 +69,7 @@ public class AndroidNativePointerCaptureProvider extends AndroidPointerIconCaptu
     @Override
     public void showCursor() {
         super.showCursor();
+        mainHandler.removeCallbacks(recapture);
 
         // It is important to unregister the listener *before* releasing pointer capture,
         // because releasing pointer capture can cause an onInputDeviceChanged() callback
@@ -80,14 +85,25 @@ public class AndroidNativePointerCaptureProvider extends AndroidPointerIconCaptu
         // Listen for device events to enable/disable capture
         inputManager.registerInputDeviceListener(this, null);
 
-        // Capture now if we have a capture-capable device
-        if (hasCaptureCompatibleInputDevice()) {
+        requestCaptureIfReady();
+    }
+
+    private void requestCaptureIfReady() {
+        if (!isCapturing || isCursorVisible || !targetView.hasWindowFocus() ||
+                !hasCaptureCompatibleInputDevice()) {
+            return;
+        }
+
+        // Android 17 defaults to mouse gestures. Keep individual contacts and relative
+        // axes for both gamepad touchpads and our external trackpad gestures.
+        if (!absoluteCapture.tryRequest(targetView)) {
             targetView.requestPointerCapture();
         }
     }
 
     @Override
     public void onWindowFocusChanged(boolean focusActive) {
+        mainHandler.removeCallbacks(recapture);
         // NB: We have to check cursor visibility here because Android pointer capture
         // doesn't support capturing the cursor while it's visible. Enabling pointer
         // capture implicitly hides the cursor.
@@ -99,15 +115,12 @@ public class AndroidNativePointerCaptureProvider extends AndroidPointerIconCaptu
         // we have to delay a bit before requesting capture because otherwise
         // we'll hit the "requestPointerCapture called for a window that has no focus"
         // error and it will not actually capture the cursor.
-        Handler h = new Handler(Looper.getMainLooper());
-        h.postDelayed(new Runnable() {
-            @Override
-            public void run() {
-                if (hasCaptureCompatibleInputDevice()) {
-                    targetView.requestPointerCapture();
-                }
-            }
-        }, 500);
+        mainHandler.postDelayed(recapture, 500);
+    }
+
+    @Override
+    public void destroy() {
+        disableCapture();
     }
 
     @Override
@@ -145,8 +158,8 @@ public class AndroidNativePointerCaptureProvider extends AndroidPointerIconCaptu
     @Override
     public void onInputDeviceAdded(int deviceId) {
         // Check if we've added a capture-compatible device
-        if (!targetView.hasPointerCapture() && hasCaptureCompatibleInputDevice()) {
-            targetView.requestPointerCapture();
+        if (!targetView.hasPointerCapture()) {
+            requestCaptureIfReady();
         }
     }
 

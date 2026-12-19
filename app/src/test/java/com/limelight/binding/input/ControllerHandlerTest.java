@@ -2,6 +2,11 @@ package com.limelight.binding.input;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
+
+import android.view.InputDevice;
+import android.view.MotionEvent;
 
 import com.limelight.nvstream.input.ControllerPacket;
 import com.limelight.nvstream.jni.MoonBridge;
@@ -10,6 +15,26 @@ import com.limelight.preferences.PreferenceConfiguration;
 import org.junit.Test;
 
 public class ControllerHandlerTest {
+    @Test
+    public void firstTouchCanRegisterGamepadUnlessSwipesControlMouse() {
+        assertTrue(ControllerHandler.canStartGamepadFromTouchpad(
+                InputDevice.SOURCE_TOUCHPAD, MotionEvent.ACTION_DOWN, false));
+        assertFalse(ControllerHandler.canStartGamepadFromTouchpad(
+                InputDevice.SOURCE_TOUCHPAD, MotionEvent.ACTION_DOWN, true));
+        assertTrue(ControllerHandler.canStartGamepadFromTouchpad(
+                InputDevice.SOURCE_TOUCHPAD, MotionEvent.ACTION_BUTTON_PRESS, true));
+    }
+
+    @Test
+    public void mouseAndStaleTouchEventsCannotCreateGamepads() {
+        assertFalse(ControllerHandler.canStartGamepadFromTouchpad(
+                InputDevice.SOURCE_MOUSE, MotionEvent.ACTION_DOWN, false));
+        assertFalse(ControllerHandler.canStartGamepadFromTouchpad(
+                InputDevice.SOURCE_MOUSE_RELATIVE, MotionEvent.ACTION_MOVE, false));
+        assertFalse(ControllerHandler.canStartGamepadFromTouchpad(
+                InputDevice.SOURCE_TOUCHPAD, MotionEvent.ACTION_CANCEL, false));
+    }
+
     @Test
     public void mapsGamepadEmulationPreferencesToCapabilityBits() {
         assertEquals(MoonBridge.LI_CCAP_EMULATION_AUTO,

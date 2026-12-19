@@ -2395,15 +2395,27 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
                 normalizedX, normalizedY, normalizedPressure) != MoonBridge.LI_ERR_UNSUPPORTED;
     }
 
-    public boolean tryHandleTouchpadEvent(MotionEvent event) {
+    static boolean canStartGamepadFromTouchpad(int source, int action, boolean touchpadAsMouse) {
+        // A physical click still belongs to the gamepad when swipes control the mouse.
+        return source == InputDevice.SOURCE_TOUCHPAD &&
+                (action == MotionEvent.ACTION_BUTTON_PRESS ||
+                        (action == MotionEvent.ACTION_DOWN && !touchpadAsMouse));
+    }
+
+    public synchronized boolean tryHandleTouchpadEvent(MotionEvent event) {
         // Bail if this is not a touchpad or mouse event
         if (event.getSource() != InputDevice.SOURCE_TOUCHPAD &&
                 event.getSource() != InputDevice.SOURCE_MOUSE) {
             return false;
         }
 
-        // Only get a context if one already exists. We want to ensure we don't report non-gamepads.
+        // A touch can precede the first button or stick event. Only create a new
+        // controller for a confirmed gamepad, never for a standalone trackpad.
         InputDeviceContext context = inputDeviceContexts.get(event.getDeviceId());
+        if (context == null && canStartGamepadFromTouchpad(event.getSource(), event.getActionMasked(),
+                prefConfig.gamepadTouchpadAsMouse) && isGamepadWithJoystickAxes(event.getDevice())) {
+            context = getContextForEvent(event);
+        }
         if (context == null) {
             return false;
         }
@@ -2494,6 +2506,10 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
         if (context.touchpadXRange == null || context.touchpadYRange == null) {
             return false;
         }
+
+        // Touch packets bypass sendControllerInputPacket(), which normally assigns
+        // the player slot and announces the controller before sending input.
+        assignControllerNumberIfNeeded(context);
 
         if (event.getActionMasked() == MotionEvent.ACTION_MOVE) {
             // Move events may impact all active pointers
