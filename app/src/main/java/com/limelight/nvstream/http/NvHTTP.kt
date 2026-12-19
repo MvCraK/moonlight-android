@@ -27,6 +27,7 @@ import kotlin.math.abs
 
 import org.json.JSONObject
 
+import javax.net.SocketFactory
 import javax.net.ssl.HostnameVerifier
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.KeyManager
@@ -78,7 +79,8 @@ class NvHTTP(
     clientName: String,
     serverCert: X509Certificate?,
     private val cryptoProvider: LimelightCryptoProvider,
-    private val timeoutConfig: TimeoutConfig = TimeoutConfig.DEFAULT
+    private val timeoutConfig: TimeoutConfig = TimeoutConfig.DEFAULT,
+    private val socketFactory: SocketFactory? = null
 ) {
     private var uniqueId: String = "0123456789ABCDEF"
     val pairingManager: PairingManager
@@ -299,12 +301,13 @@ class NvHTTP(
         val sc = createSslContext()
 
         httpClientLongConnectTimeout = OkHttpClient.Builder()
+            // 上游指定了网络（已验证的同一局域网）时按其绑定，其余连接走内置 SS 路由。
+            .socketFactory(this@NvHTTP.socketFactory ?: com.limelight.ss.SsSocketFactory)
             .connectionPool(ConnectionPool(0, 1, TimeUnit.MILLISECONDS))
             .hostnameVerifier(hv)
             .sslSocketFactory(sc.socketFactory, trustManager)
             .readTimeout(timeoutConfig.readTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
             .connectTimeout(timeoutConfig.connectTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
-            .socketFactory(com.limelight.ss.SsSocketFactory)
             .proxy(Proxy.NO_PROXY)
             .build()
 
