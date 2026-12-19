@@ -16,7 +16,8 @@ env:
 
 jobs:
   build:
-    if: github.repository == 'MvCraK/moonlight-android' && github.ref == 'refs/heads/master'
+    # 任何分支都能手动触发编译来验证，只有渠道分支会发布。
+    if: github.repository == 'MvCraK/moonlight-android'
     runs-on: ubuntu-24.04
     outputs:
       code: ${{ steps.version.outputs.code }}
@@ -54,6 +55,7 @@ jobs:
           if-no-files-found: error
   publish:
     needs: build
+    if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-24.04
     environment: axixi
     permissions:

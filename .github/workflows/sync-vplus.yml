@@ -23,15 +23,20 @@ jobs:
           - branch: vplus
             upstream: qiin2333/moonlight-vplus
     concurrency: sync-${{ matrix.branch }}
+    # SYNC_TOKEN: personal access token for both repositories with contents, workflows
+    # and actions write access. Without it the sync still works, except that merges
+    # containing upstream workflow changes have to be pushed by hand.
     steps:
       - uses: actions/checkout@v5
         with:
           ref: ${{ matrix.branch }}
           fetch-depth: 0
+          token: ${{ secrets.SYNC_TOKEN || github.token }}
       - env:
           BRANCH: ${{ matrix.branch }}
           UPSTREAM: ${{ matrix.upstream }}
           GH_TOKEN: ${{ github.token }}
+          HAS_SYNC_TOKEN: ${{ secrets.SYNC_TOKEN != '' }}
         run: |
           set -euo pipefail
           git config user.name github-actions
@@ -68,12 +73,35 @@ jobs:
             report "Upstream changes conflict with \`$BRANCH\`" "Conflicted files:" "$conflicts"
           fi
 
-          # GITHUB_TOKEN cannot push commits that touch workflow files, so upstream
-          # CI changes must be merged and pushed locally.
-          workflows=$(git log -m --format= --name-only "HEAD^1..$source" -- .github/workflows | sort -u)
-          if [ -n "$workflows" ]; then
-            report "Upstream changed workflow files; GITHUB_TOKEN cannot push them to \`$BRANCH\`" "Workflow files changed upstream:" "$workflows"
+          if [ "$HAS_SYNC_TOKEN" != true ]; then
+            # GITHUB_TOKEN cannot push commits that touch workflow files.
+            workflows=$(git log -m --format= --name-only "HEAD^1..$source" -- .github/workflows | sort -u)
+            if [ -n "$workflows" ]; then
+              report "Upstream changed workflow files; set SYNC_TOKEN or push \`$BRANCH\` by hand" "Workflow files changed upstream:" "$workflows"
+            fi
           fi
 
           git push origin "HEAD:refs/heads/$BRANCH"
-          gh workflow run personal-release.yml --ref "$BRANCH"
+          # A SYNC_TOKEN push starts the build itself; a GITHUB_TOKEN push does not.
+          if [ "$HAS_SYNC_TOKEN" != true ]; then
+            gh workflow run personal-release.yml --ref "$BRANCH"
+          fi
+
+  # GitHub 会不加提示地停掉定时任务（两个仓库都发生过），所以互相检查：
+  # 对方超过 12 小时没跑过同步，就替它触发一次。
+  watchdog:
+    needs: sync
+    if: ${{ !cancelled() && github.repository == 'MvCraK/moonlight-android' && github.ref == 'refs/heads/master' }}
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ secrets.SYNC_TOKEN }}
+          PEER: MvCraK/moonlight-qt
+        run: |
+          set -euo pipefail
+          if [ -z "$GH_TOKEN" ]; then echo "::notice::SYNC_TOKEN is not set; skipping the peer check"; exit 0; fi
+          last=$(gh run list -R "$PEER" -w sync-vplus.yml -L 1 --json createdAt --jq '.[0].createdAt // "1970-01-01T00:00:00Z"')
+          if (( $(date +%s) - $(date -d "$last" +%s) > 12 * 3600 )); then
+            gh workflow run sync-vplus.yml -R "$PEER" --ref master
+            echo "Last sync of $PEER was $last; started one." >> "$GITHUB_STEP_SUMMARY"
+          fi
