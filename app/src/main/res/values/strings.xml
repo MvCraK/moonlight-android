@@ -417,6 +417,9 @@
 
     <string name="title_frame_pacing">Video frame pacing</string>
     <string name="summary_frame_pacing">Specify how to balance video latency and smoothness</string>
+    <string name="title_decode_frame_queue">Decode frame queue</string>
+    <string name="summary_decode_frame_queue">Max decoded frames queued before rendering in Balanced mode (default 2). Higher values (3–4) improve high-FPS WAN smoothness with added latency; 4–5 may stall some decoders, and 1 increases frame drops.</string>
+    <string name="suffix_decode_frame_queue">frames</string>
     <string name="pacing_latency">Prefer lowest latency</string>
     <string name="pacing_balanced">Balanced</string>
     <string name="pacing_balanced_alt">Balanced with FPS limit</string>
@@ -558,6 +561,13 @@
     <string name="home_host_pair">Pair</string>
     <string name="home_host_view_apps">View apps</string>
     <string name="home_host_more">More actions for %1$s</string>
+    <string name="home_host_source_starcore">StarCore</string>
+    <string name="function_mac_spotlight">Spotlight</string>
+    <string name="function_mac_force_quit">Force Quit</string>
+    <string name="function_mac_lock_screen">Lock Screen</string>
+    <string name="virtual_mouse_blocked_multi_gesture_touchpad">Switch out of multi-gesture touchpad mode before enabling Virtual Mouse.</string>
+    <string name="virtual_mouse_blocked_mouse_disabled">Mouse input is disabled; enable mouse mode first.</string>
+    <string name="virtual_mouse_blocked_screen_zoom">Turn off screen pan/zoom before enabling Virtual Mouse.</string>
     <string name="home_host_source_sunshine">Sunshine</string>
     <string name="home_host_source_gamestream">GameStream</string>
     <string name="home_host_pair_paired">Paired</string>

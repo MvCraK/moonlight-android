@@ -423,25 +423,54 @@ public class NvHTTP {
         // The MJOLNIR codename was used by GFE but never by any third-party server
         details.nvidiaServer = getXmlString(serverInfo, "state", true).contains("MJOLNIR");
 
+        parseStarCoreIdentity(serverInfo, details);
+
         // We could reach it so it's online
         details.state = ComputerDetails.State.ONLINE;
 
         return details;
     }
+
+    static void parseStarCoreIdentity(String serverInfo, ComputerDetails details)
+            throws IOException, XmlPullParserException {
+        details.hostPlatform = HostPlatform.fromWireValue(
+                getXmlString(serverInfo, "StarCorePlatform", false));
+        String version = getXmlString(serverInfo, "StarCoreVersion", false);
+        if (version != null) {
+            version = version.trim();
+        }
+        details.starCoreVersion = (version == null || version.isEmpty()) ? null : version;
+        details.starCoreTouchFeedbackVersion = parseTouchFeedbackVersion(
+                getXmlString(serverInfo, "StarCoreTouchFeedbackVersion", false));
+        details.hasServerInfoIdentity = true;
+    }
+
+    static int parseTouchFeedbackVersion(String raw) {
+        if (raw == null) {
+            return 0;
+        }
+        try {
+            int version = Integer.parseInt(raw.trim());
+            return Math.max(0, version);
+        } catch (NumberFormatException ignored) {
+            return 0;
+        }
+    }
     
-    /** Confirm QR enrollment using the pinned GameStream certificate and the client's TLS key. */
-    ComputerDetails getVerifiedPairedComputer() throws IOException, XmlPullParserException {
+    /** Confirm pairing over GameStream HTTPS without falling back to HTTP. */
+    public ComputerDetails getVerifiedPairedComputer() throws IOException, XmlPullParserException {
         HttpUrl url = getCompleteUrl(getHttpsUrl(true), "serverinfo", null);
         try (Response response = getPairedExtensionClient().newCall(new Request.Builder().url(url).build()).execute()) {
             ResponseBody body = response.body();
             if (!response.isSuccessful() || body == null) {
-                throw new IOException("StarCore pairing verification failed");
+                throw new IOException("Pairing verification failed");
             }
             ComputerDetails details = getComputerDetails(new String(readFileTransferPayload(body, 64 * 1024),
                     StandardCharsets.UTF_8));
             if (details.uuid == null || details.uuid.isEmpty() || details.pairState != PairState.PAIRED) {
-                throw new IOException("StarCore has not confirmed pairing");
+                throw new IOException("Host has not confirmed pairing");
             }
+            details.serverCert = serverCert;
             return details;
         }
     }

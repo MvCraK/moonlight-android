@@ -5,6 +5,7 @@ import android.os.Build;
 import android.os.SystemClock;
 
 import com.limelight.BuildConfig;
+import com.limelight.nvstream.http.HostPlatform;
 import com.limelight.preferences.PreferenceConfiguration;
 
 import java.io.BufferedWriter;
@@ -50,11 +51,17 @@ public final class StreamSessionLogger {
 
     public static StreamSessionLogger create(Context context, PreferenceConfiguration config,
                                              String pcName, String appName) {
+        return create(context, config, pcName, appName, HostPlatform.UNKNOWN, null);
+    }
+
+    public static StreamSessionLogger create(Context context, PreferenceConfiguration config,
+                                             String pcName, String appName,
+                                             HostPlatform hostPlatform, String starCoreVersion) {
         if (config == null || !config.enableStreamSessionLogging) {
             return null;
         }
         try {
-            return new StreamSessionLogger(context, config, pcName, appName);
+            return new StreamSessionLogger(context, config, pcName, appName, hostPlatform, starCoreVersion);
         }
         catch (IOException ignored) {
             return null;
@@ -62,7 +69,8 @@ public final class StreamSessionLogger {
     }
 
     private StreamSessionLogger(Context context, PreferenceConfiguration config,
-                                String pcName, String appName) throws IOException {
+                                String pcName, String appName,
+                                HostPlatform hostPlatform, String starCoreVersion) throws IOException {
         appContext = context.getApplicationContext();
         file = StreamLogStore.createSessionFile(appContext, pcName, appName);
         writer = new BufferedWriter(new OutputStreamWriter(new FileOutputStream(file, true), StandardCharsets.UTF_8));
@@ -83,11 +91,18 @@ public final class StreamSessionLogger {
         writeRawDirect("设备: " + Build.MANUFACTURER + " " + Build.MODEL + ", Android " + Build.VERSION.RELEASE
                 + " (API " + Build.VERSION.SDK_INT + "), ABI " + firstAbi());
         writeRawDirect("目标: " + safe(pcName) + " / " + safe(appName));
+        HostPlatform resolvedPlatform = hostPlatform != null ? hostPlatform : HostPlatform.UNKNOWN;
+        writeRawDirect("宿主: 平台=" + resolvedPlatform.getWireValue()
+                + (starCoreVersion != null && !starCoreVersion.trim().isEmpty()
+                        ? ", StarCore=" + starCoreVersion.trim() : ""));
         writeRawDirect(String.format(Locale.US,
                 "配置: %dx%d@%d, 码率=%d Kbps, HDR=%s, USB驱动=%s, 音频震动=%s",
                 config.width, config.height, config.fps, config.bitrate,
                 onOff(config.enableHdr), onOff(config.usbDriver),
                 onOff(config.enableAudioHaptics)));
+        writeRawDirect("帧速: 模式=" + framePacingLabel(config.framePacing)
+                + ", 解码帧队列=" + PreferenceConfiguration.normalizeDecodeFrameQueue(config.decodeFrameQueue)
+                + ", 强制显示模式=" + onOff(config.enforceDisplayMode));
         writeRawDirect("控制连接: 触控卡顿兼容=" + onOff(config.touchStutterCompatibility)
                 + ", 请求RTT容忍=" + (config.touchStutterCompatibility ? 10 : 0) + " ms");
         writeRawDirect("触觉: 音频输出=" + safe(config.audioHapticsOutputTarget)
@@ -302,6 +317,20 @@ public final class StreamSessionLogger {
 
     private static String safe(String value) {
         return value == null || value.trim().isEmpty() ? "--" : value.replace('\n', ' ').replace('\r', ' ');
+    }
+
+    private static String framePacingLabel(int framePacing) {
+        switch (framePacing) {
+            case PreferenceConfiguration.FRAME_PACING_BALANCED:
+                return "平衡";
+            case PreferenceConfiguration.FRAME_PACING_CAP_FPS:
+                return "有FPS限制的平衡";
+            case PreferenceConfiguration.FRAME_PACING_MAX_SMOOTHNESS:
+                return "优先视频流畅度";
+            case PreferenceConfiguration.FRAME_PACING_MIN_LATENCY:
+            default:
+                return "优先最低延迟";
+        }
     }
 
     private static String onOff(boolean enabled) {

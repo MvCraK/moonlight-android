@@ -1,0 +1,4 @@
+// PERSONAL BUILD [ADDED] 个人渠道的 versionCode 由 CI 通过 -PpersonalVersionCode 传入，
+// 本地构建默认为 1。单独成文件、在 android {} 之后覆写，app/build.gradle 里上游的
+// versionName/versionCode/AXI_CODE 保持原样，上游发版时同步就不会冲突。
+android.defaultConfig.versionCode = (project.findProperty("personalVersionCode") ?: "1").toInteger()

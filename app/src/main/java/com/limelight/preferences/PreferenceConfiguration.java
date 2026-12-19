@@ -8,6 +8,7 @@ import android.preference.PreferenceManager;
 import android.view.Display;
 
 import com.limelight.nvstream.jni.MoonBridge;
+import com.limelight.utils.UiHelper;
 
 public class PreferenceConfiguration {
     public static final String TOUCHPAD_ROTATION_PREF = "external_touchpad_rotation";
@@ -31,7 +32,8 @@ public class PreferenceConfiguration {
 
     public enum VideoRenderMode {
         SYSTEM,
-        GLES
+        GLES,
+        VULKAN
     }
 
     private static final String LEGACY_RES_FPS_PREF_STRING = "list_resolution_fps";
@@ -44,6 +46,10 @@ public class PreferenceConfiguration {
     public static final String VIDEO_RENDER_MODE_PREF_STRING = "list_video_render_mode";
     public static final String VIDEO_RENDER_MODE_SYSTEM = "system";
     public static final String VIDEO_RENDER_MODE_GLES = "gles";
+    public static final String VIDEO_RENDER_MODE_VULKAN = "vulkan";
+    public static final String VULKAN_FRAME_GEN_PREF_STRING = "list_vulkan_frame_gen";
+    public static final String VULKAN_FRAME_GEN_OFF = "off";
+    public static final String VULKAN_FRAME_GEN_2X = "2x";
     public static final String STEREO_3D_MODE_PREF_STRING = "list_stereo_3d_mode";
     public static final String STEREO_3D_MODE_OFF = "off";
     public static final String STEREO_3D_MODE_SBS = "sbs";
@@ -59,6 +65,34 @@ public class PreferenceConfiguration {
         SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
         String raw = prefs.getString(HOST_DISCOVERY_SUBNETS_PREF_STRING, "");
         return raw == null ? "" : raw.trim();
+    }
+
+    public static boolean isVulkanFrameGenEnabled(String mode) {
+        return VULKAN_FRAME_GEN_2X.equalsIgnoreCase(mode);
+    }
+
+    public static String normalizeVulkanFrameGenMode(String mode) {
+        return isVulkanFrameGenEnabled(mode) ? VULKAN_FRAME_GEN_2X : VULKAN_FRAME_GEN_OFF;
+    }
+
+    public static VideoRenderMode parseVideoRenderMode(String mode) {
+        if (VIDEO_RENDER_MODE_VULKAN.equalsIgnoreCase(mode)) {
+            return VideoRenderMode.VULKAN;
+        }
+        if (VIDEO_RENDER_MODE_GLES.equalsIgnoreCase(mode)) {
+            return VideoRenderMode.GLES;
+        }
+        return VideoRenderMode.SYSTEM;
+    }
+
+    public static String toVideoRenderModePrefValue(VideoRenderMode mode) {
+        if (mode == VideoRenderMode.VULKAN) {
+            return VIDEO_RENDER_MODE_VULKAN;
+        }
+        if (mode == VideoRenderMode.GLES) {
+            return VIDEO_RENDER_MODE_GLES;
+        }
+        return VIDEO_RENDER_MODE_SYSTEM;
     }
 
     public static boolean isStereo3dModeEnabled(String mode) {
@@ -127,7 +161,9 @@ public class PreferenceConfiguration {
     static final String TOUCHSCREEN_TRACKPAD_PREF_STRING = "checkbox_touchscreen_trackpad";
     private static final String TOUCH_STUTTER_COMPATIBILITY_PREF_STRING = "checkbox_touch_stutter_compatibility";
     private static final String LATENCY_TOAST_PREF_STRING = "checkbox_enable_post_stream_toast";
-    private static final String FRAME_PACING_PREF_STRING = "frame_pacing";
+    public static final String FRAME_PACING_PREF_STRING = "frame_pacing";
+    public static final String DECODE_FRAME_QUEUE_PREF_STRING = "seekbar_decode_frame_queue";
+    public static final String ENFORCE_DISPLAY_MODE_PREF_STRING = "checkbox_enforce_display_mode";
     public static final String ENABLE_XIAOMI_XRING_O1_OPTIMIZATION_PREF_STRING = "checkbox_enable_xiaomi_xring_o1_optimization";
     private static final String ABSOLUTE_MOUSE_MODE_PREF_STRING = "checkbox_absolute_mouse_mode";
     private static final String ENABLE_AUDIO_FX_PREF_STRING = "checkbox_enable_audiofx";
@@ -202,6 +238,9 @@ public class PreferenceConfiguration {
     private static final String DEFAULT_AUDIO_CONFIG = "2"; // Stereo
     private static final boolean DEFAULT_LATENCY_TOAST = false;
     private static final String DEFAULT_FRAME_PACING = "latency";
+    public static final int DEFAULT_DECODE_FRAME_QUEUE = 2;
+    public static final int MIN_DECODE_FRAME_QUEUE = 1;
+    public static final int MAX_DECODE_FRAME_QUEUE = 5;
     private static final boolean DEFAULT_ENABLE_XIAOMI_XRING_O1_OPTIMIZATION = false;
     private static final boolean DEFAULT_ABSOLUTE_MOUSE_MODE = false;
     private static final boolean DEFAULT_ENABLE_AUDIO_FX = false;
@@ -235,6 +274,7 @@ public class PreferenceConfiguration {
     public int bitrate;
     public FormatOption videoFormat;
     public VideoRenderMode videoRenderMode;
+    public String vulkanFrameGenMode;
     public String stereo3dMode;
     public String stereo3dDepth;
     public String stereo3dConvergence;
@@ -346,6 +386,7 @@ public class PreferenceConfiguration {
     public boolean touchscreenTrackpad;
     public MoonBridge.AudioConfiguration audioConfiguration;
     public int framePacing;
+    public int decodeFrameQueue;
     public boolean absoluteMouseMode;
     public boolean enableAudioFx;
     public boolean enableAudioHaptics;
@@ -714,6 +755,30 @@ public class PreferenceConfiguration {
         }
     }
 
+    public static boolean isDefaultEnforceDisplayMode(boolean isColorOs, boolean isTelevision) {
+        return isColorOs && !isTelevision;
+    }
+
+    public static boolean getDefaultEnforceDisplayMode(Context context) {
+        boolean isTelevision = false;
+        if (context != null) {
+            PackageManager pm = context.getPackageManager();
+            if (pm != null) {
+                isTelevision = pm.hasSystemFeature(PackageManager.FEATURE_TELEVISION)
+                        || pm.hasSystemFeature(PackageManager.FEATURE_LEANBACK);
+            }
+        }
+        return isDefaultEnforceDisplayMode(UiHelper.isColorOS(), isTelevision);
+    }
+
+    public static boolean isBalancedFramePacingValue(String value) {
+        return "balanced".equals(value);
+    }
+
+    public static int normalizeDecodeFrameQueue(int value) {
+        return Math.max(MIN_DECODE_FRAME_QUEUE, Math.min(MAX_DECODE_FRAME_QUEUE, value));
+    }
+
     private static int getFramePacingValue(Context context) {
         SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
 
@@ -843,9 +908,12 @@ public class PreferenceConfiguration {
                     .apply();
         }
 
-        config.videoRenderMode = VIDEO_RENDER_MODE_GLES.equalsIgnoreCase(videoRenderMode)
-                ? VideoRenderMode.GLES
-                : VideoRenderMode.SYSTEM;
+        config.videoRenderMode = parseVideoRenderMode(videoRenderMode);
+        config.vulkanFrameGenMode = normalizeVulkanFrameGenMode(
+                prefs.getString(VULKAN_FRAME_GEN_PREF_STRING, VULKAN_FRAME_GEN_OFF));
+
+
+
         config.stereo3dMode = stereo3dMode;
         config.stereo3dDepth = prefs.getString(STEREO_3D_DEPTH_PREF_STRING, "standard");
         config.stereo3dConvergence = prefs.getString(STEREO_3D_CONVERGENCE_PREF_STRING, "standard");
@@ -955,6 +1023,8 @@ public class PreferenceConfiguration {
 
         config.videoFormat = getVideoFormatValue(context);
         config.framePacing = getFramePacingValue(context);
+        config.decodeFrameQueue = normalizeDecodeFrameQueue(
+                prefs.getInt(DECODE_FRAME_QUEUE_PREF_STRING, DEFAULT_DECODE_FRAME_QUEUE));
 
         config.analogStickForScrolling = getAnalogStickForScrollingValue(context);
 
@@ -1114,7 +1184,9 @@ public class PreferenceConfiguration {
 
         config.disableRockerClickL3R3=prefs.getBoolean("checkbox_rocker_click_L3R3",false);
 
-        config.enforceDisplayMode=prefs.getBoolean("checkbox_enforce_display_mode",false);
+        config.enforceDisplayMode = prefs.getBoolean(
+                ENFORCE_DISPLAY_MODE_PREF_STRING,
+                getDefaultEnforceDisplayMode(context));
         config.absoluteMouseMode = prefs.getBoolean(ABSOLUTE_MOUSE_MODE_PREF_STRING, DEFAULT_ABSOLUTE_MOUSE_MODE);
         config.enableAudioFx = prefs.getBoolean(ENABLE_AUDIO_FX_PREF_STRING, DEFAULT_ENABLE_AUDIO_FX);
         config.enableAudioHaptics = prefs.getBoolean(ENABLE_AUDIO_HAPTICS_PREF_STRING, DEFAULT_ENABLE_AUDIO_HAPTICS);

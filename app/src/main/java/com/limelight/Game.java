@@ -32,6 +32,12 @@ import com.limelight.binding.video.PerfOverlayListener;
 import com.limelight.binding.video.PerfOverlayStats;
 import com.limelight.fsr.FsrVideoProcessor;
 import com.limelight.fsr.VideoProcessingGLSurfaceView;
+import com.limelight.framegen.VulkanFrameGenState;
+import com.limelight.framegen.VulkanFrameStats;
+import com.limelight.framegen.VulkanVideoBackend;
+import com.limelight.framegen.VulkanVideoConfig;
+import com.limelight.vulkan.OptionalVulkanVideoLoader;
+import com.limelight.vulkan.VulkanPerfFormatter;
 // EXTENSION DEVELOPMENT [EXT-IME-ACCESSORY-BAR] [MODIFIED] BEGIN
 import com.limelight.extensions.keyboard.ImeKeyboardExtensionController;
 // EXTENSION DEVELOPMENT [EXT-IME-ACCESSORY-BAR] [MODIFIED] END
@@ -64,6 +70,7 @@ import com.limelight.preferences.PreferenceConfiguration;
 import com.limelight.ui.gamemenu.GameFileTransferFragment;
 import com.limelight.ui.gamemenu.GameMenuFragment;
 import com.limelight.ui.AppDialog;
+import com.limelight.nvstream.http.HostPlatform;
 import com.limelight.ui.StarCoreFeatureGuide;
 import com.limelight.ui.GameGestures;
 import com.limelight.ui.BaseFragmentDialog.BaseGameMenuFragmentDialog;
@@ -359,6 +366,19 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     private LinearLayout performanceOverlayBigContent;
 
     private MediaCodecDecoderRenderer decoderRenderer;
+    private boolean vulkanRenderingEnabled;
+    private boolean streamHdrEnabled;
+    private boolean vulkanActive;
+    private boolean vulkanFallbackToSystem;
+    private VulkanVideoBackend vulkanVideoBackend;
+    private DisplayManager vulkanDisplayManager;
+    private DisplayManager.DisplayListener vulkanDisplayListener;
+    private volatile VulkanFrameStats latestVulkanStats = VulkanFrameStats.EMPTY;
+    private long lastVulkanStatsElapsedMs;
+    private long lastVulkanRealFrames;
+    private long lastVulkanGeneratedFrames;
+    private volatile float latestVulkanRealFps;
+    private volatile float latestVulkanGenFps;
     private AndroidAudioRenderer audioRenderer;
     private boolean reportedCrash;
     private boolean micToggleInFlight;
@@ -408,6 +428,18 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     public static final String EXTRA_APP_HDR = "HDR";
     public static final String EXTRA_SERVER_CERT = "ServerCert";
     public static final String EXTRA_REMOTE_PLAY = "RemotePlayRequest";
+    public static final String EXTRA_HOST_PLATFORM = "HostPlatform";
+    public static final String EXTRA_STARCORE_VERSION = "StarCoreVersion";
+    private volatile HostPlatform hostPlatform = HostPlatform.UNKNOWN;
+    private volatile String starCoreVersion;
+
+    public HostPlatform getHostPlatform() {
+        return hostPlatform != null ? hostPlatform : HostPlatform.UNKNOWN;
+    }
+
+    public String getStarCoreVersion() {
+        return starCoreVersion;
+    }
     private RemotePlayBridge remotePlayBridge;
     private boolean remoteNativeStopPending;
     private boolean remoteTeardownRequested;
@@ -578,8 +610,14 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         prefConfig = PreferenceConfiguration.readPreferences(this);
         appName = getIntent().getStringExtra(EXTRA_APP_NAME);
         pcName = getIntent().getStringExtra(EXTRA_PC_NAME);
+        hostPlatform = HostPlatform.fromWireValue(getIntent().getStringExtra(EXTRA_HOST_PLATFORM));
+        starCoreVersion = getIntent().getStringExtra(EXTRA_STARCORE_VERSION);
+        if (streamLoadingController != null) {
+            streamLoadingController.setHostPlatform(hostPlatform);
+        }
         backgroundReconnectAttempt = getIntent().getIntExtra(EXTRA_BACKGROUND_RECONNECT_ATTEMPT, 0);
-        streamSessionLogger = StreamSessionLogger.create(this, prefConfig, pcName, appName);
+        streamSessionLogger = StreamSessionLogger.create(
+                this, prefConfig, pcName, appName, hostPlatform, starCoreVersion);
         if (streamSessionLogger != null) {
             hapticsTelemetry = new HapticsTelemetry(streamSessionLogger);
             streamTelemetryReporter = new StreamTelemetryReporter(
@@ -626,6 +664,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         stereo3dOutputLayout = getStereo3dOutputLayout();
         stereoOutputWidth = getStereoTargetWidth();
         glesRenderingEnabled = isGlesRenderingEnabled();
+        vulkanRenderingEnabled = isVulkanRenderingEnabled();
         fsrEnabled = isFsrEnabled();
         configureGlesWindowColorMode();
 
@@ -974,6 +1013,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             Toast.makeText(this, "Decoder does not support HDR10 profile", Toast.LENGTH_LONG).show();
         }
         // Display a message to the user if HEVC was forced on but we still didn't find a decoder
+        streamHdrEnabled = willStreamHdr;
         if (prefConfig.videoFormat == PreferenceConfiguration.FormatOption.FORCE_HEVC && !decoderRenderer.isHevcSupported()) {
             Toast.makeText(this, "No HEVC decoder found", Toast.LENGTH_LONG).show();
         }
@@ -1058,6 +1098,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 .setControlStreamRttToleranceMs(prefConfig.touchStutterCompatibility ? 10 : 0)
                 .setUsbIpMode(!remotePlay && prefConfig.usbIpMode)
                 .setPersistGamepadsAfterDisconnect(!prefConfig.multiController)
+                .setHostPlatform(hostPlatform)
                 .build();
 
         streamReqBean=new StreamReqBean();
@@ -1120,6 +1161,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 videoZoomController,
                 () -> virtualMouseOverlay.setImeVideoOffsetY(videoZoomController.getImeOffsetY())
         );
+        imeKeyboardExtensionController.setHostPlatform(hostPlatform);
         // EXTENSION DEVELOPMENT [EXT-IME-ACCESSORY-BAR] [MODIFIED] END
 
         // Initialize touch contexts
@@ -1229,6 +1271,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     private void initkeyBoardLayoutController(){
         keyBoardLayoutController=new KeyBoardLayoutController(controllerHandler,(FrameLayout)rootView, this,prefConfig);
+        keyBoardLayoutController.setHostPlatform(hostPlatform);
         keyBoardLayoutController.refreshLayout();
         keyBoardLayoutController.show();
         bringDsTouchpadToFront();
@@ -1963,14 +2006,23 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         }
     }
 
+    private int getDesiredDisplayTargetFps() {
+        return VulkanPerfFormatter.computeDesiredDisplayFps(
+                prefConfig.fps,
+                vulkanRenderingEnabled && !vulkanFallbackToSystem,
+                isVulkanFrameGenRequested());
+    }
+
     private boolean isRefreshRateEqualMatch(float refreshRate) {
-        return refreshRate >= prefConfig.fps &&
-                refreshRate <= prefConfig.fps + 3;
+        int targetFps = getDesiredDisplayTargetFps();
+        return refreshRate >= targetFps &&
+                refreshRate <= targetFps + 3;
     }
 
     private boolean isRefreshRateGoodMatch(float refreshRate) {
-        return refreshRate >= prefConfig.fps &&
-                Math.round(refreshRate) % prefConfig.fps <= 3;
+        int targetFps = getDesiredDisplayTargetFps();
+        return refreshRate >= targetFps &&
+                Math.round(refreshRate) % targetFps <= 3;
     }
 
     private boolean shouldIgnoreInsetsForResolution(int width, int height) {
@@ -2094,17 +2146,28 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             LimeLog.info("Best display mode: "+bestMode.getPhysicalWidth()+"x"+
                     bestMode.getPhysicalHeight()+"x"+bestMode.getRefreshRate());
 
-            // Only apply new window layout parameters if we've actually changed the display mode
-            if (display.getMode().getModeId() != bestMode.getModeId()) {
+            // Only apply new window layout parameters if we've actually changed the display mode,
+            // or if the user explicitly enabled enforceDisplayMode (so dynamic refresh-rate
+            // controllers receive an explicit mode pin instead of preferredDisplayModeId=0).
+            if (prefConfig.enforceDisplayMode || display.getMode().getModeId() != bestMode.getModeId()) {
                 // If we only changed refresh rate and we're on an OS that supports Surface.setFrameRate()
                 // use that instead of using preferredDisplayModeId to avoid the possibility of triggering
                 // bugs that can cause the system to switch from 4K60 to 4K24 on Chromecast 4K.
-                if (prefConfig.enforceDisplayMode ||Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+                if (prefConfig.enforceDisplayMode || Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
                         display.getMode().getPhysicalWidth() != bestMode.getPhysicalWidth() ||
                         display.getMode().getPhysicalHeight() != bestMode.getPhysicalHeight()) {
                     // Apply the display mode change
                     windowLayoutParams.preferredDisplayModeId = bestMode.getModeId();
+                    windowLayoutParams.preferredRefreshRate = bestMode.getRefreshRate();
                     getWindow().setAttributes(windowLayoutParams);
+                    LimeLog.info("Applied preferredDisplayModeId=" + bestMode.getModeId()
+                            + ", preferredRefreshRate=" + bestMode.getRefreshRate()
+                            + ", enforceDisplayMode=" + prefConfig.enforceDisplayMode);
+                    logSessionInfo("DISPLAY", String.format(Locale.US,
+                            "窗口已请求显示模式: modeId=%d (%dx%d@%.2fHz), enforce=%s",
+                            bestMode.getModeId(), bestMode.getPhysicalWidth(),
+                            bestMode.getPhysicalHeight(), bestMode.getRefreshRate(),
+                            prefConfig.enforceDisplayMode ? "开" : "关"));
                 }
                 else {
                     LimeLog.info("Using setFrameRate() instead of preferredDisplayModeId due to matching resolution");
@@ -2462,7 +2525,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             videoZoomController = null;
         }
 
-        instance = null;
+        if (instance == this) {
+            instance = null;
+        }
         UiHelper.notifyHdrWindowStatus(this, false);
 
         releaseBackgroundStreamWakeLock();
@@ -2509,6 +2574,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             fsrInputSurface.release();
             fsrInputSurface = null;
         }
+
+        releaseVulkanVideoBackend();
 
         if (streamLoadingController != null) {
             streamLoadingController.destroy();
@@ -2662,7 +2729,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             } else {
                 stopConnection();
                 if (isQuitSteamingFlag) {
-                    new Handler().postDelayed(this::quitSteaming, 200);
+                    new Handler(Looper.getMainLooper()).postDelayed(this::quitSteaming, 200);
                 }
             }
             if (prefConfig.enableLatencyToast) {
@@ -4708,6 +4775,34 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             ordinaryNetworkPath = StreamNetworkPath.forEndpoint(this, peer);
         }
         logSessionInfo("CONNECT", "串流连接已建立");
+        if (conn != null) {
+            hostPlatform = conn.getHostPlatform();
+            starCoreVersion = conn.getStarCoreVersion();
+            getIntent().putExtra(EXTRA_HOST_PLATFORM, hostPlatform.getWireValue());
+            if (starCoreVersion != null && !starCoreVersion.trim().isEmpty()) {
+                getIntent().putExtra(EXTRA_STARCORE_VERSION, starCoreVersion.trim());
+            } else {
+                getIntent().removeExtra(EXTRA_STARCORE_VERSION);
+            }
+            if (streamLoadingController != null) {
+                streamLoadingController.setHostPlatform(hostPlatform);
+            }
+            if (imeKeyboardExtensionController != null) {
+                imeKeyboardExtensionController.setHostPlatform(hostPlatform);
+            }
+            if (keyBoardLayoutController != null) {
+                final HostPlatform updatedPlatform = hostPlatform;
+                runOnUiThread(() -> {
+                    if (keyBoardLayoutController != null) {
+                        keyBoardLayoutController.setHostPlatform(updatedPlatform);
+                    }
+                });
+            }
+            logSessionInfo("HOST", "平台=" + hostPlatform.getWireValue()
+                    + (starCoreVersion != null && !starCoreVersion.trim().isEmpty()
+                            ? ", StarCore=" + starCoreVersion.trim() : "")
+                    + ", touchFeedback=" + conn.getStarCoreTouchFeedbackVersion());
+        }
         if (streamSessionLogger != null) {
             int appliedToleranceMs = MoonBridge.getControlStreamRttToleranceMs();
             logSessionInfo("CONTROL", appliedToleranceMs >= 0
@@ -4747,7 +4842,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
                 // Hide the mouse cursor after a short delay so pointer capture
                 // isn't disturbed while the startup overlay is transitioning out.
-                Handler h = new Handler();
+                Handler h = new Handler(Looper.getMainLooper());
                 h.postDelayed(new Runnable() {
                     @Override
                     public void run() {
@@ -4850,7 +4945,14 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         if (fsrVideoProcessor != null) {
             fsrVideoProcessor.setHdrToneMappingEnabled(enabled);
         }
-        UiHelper.notifyHdrWindowStatus(this, enabled);
+        boolean windowHdrActive = enabled && (!glesRenderingEnabled || isGlesNativeHdrOutputEnabled());
+        if (fsrView != null) {
+            fsrView.setHdrMetadata(windowHdrActive, windowHdrActive ? hdrMetadata : null);
+        }
+        if (vulkanActive && vulkanVideoBackend != null && enabled && hdrMetadata != null) {
+            vulkanVideoBackend.setHdrMetadata(hdrMetadata);
+        }
+        UiHelper.notifyHdrWindowStatus(this, windowHdrActive);
     }
 
     @Override
@@ -4989,12 +5091,13 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         }
         if (!attemptedConnection) {
             attemptedConnection = true;
-            logSessionInfo("CONNECT", "渲染表面就绪，开始连接；渲染路径=Surface");
+            Surface initialRenderTarget = prepareVulkanRenderTargetIfEnabled(holder.getSurface());
+            logSessionInfo("CONNECT", "渲染表面就绪，开始连接；渲染路径=" + buildRenderPipelineText());
 
             // Update GameManager state to indicate we're "loading" while connecting
             UiHelper.notifyStreamConnecting(Game.this);
 
-            decoderRenderer.setRenderTarget(holder.getSurface());
+            decoderRenderer.setRenderTarget(initialRenderTarget);
             audioRenderer = new AndroidAudioRenderer(Game.this, controllerHandler, prefConfig.enableAudioFx,
                     prefConfig.enableAudioHaptics, prefConfig.audioHapticsStrength,
                     prefConfig.audioHapticsVoiceFilter, prefConfig.audioHapticsOutputTarget);
@@ -5035,8 +5138,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         if (stereo3dEnabled) {
             desiredFrameRate = Math.min(prefConfig.fps, 60.0f);
         }
-        else if (mayReduceRefreshRate() || desiredRefreshRate < prefConfig.fps) {
-            desiredFrameRate = prefConfig.fps;
+        else if (mayReduceRefreshRate() || desiredRefreshRate < getDesiredDisplayTargetFps()) {
+            desiredFrameRate = getDesiredDisplayTargetFps();
         }
         else {
             // Otherwise, we will pretend that our frame rate matches the refresh rate we picked in
@@ -5075,6 +5178,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         }
 
         surfaceCreated = false;
+        if (vulkanActive && vulkanVideoBackend != null) {
+            vulkanVideoBackend.setDisplaySurface(null);
+        }
 
         if (attemptedConnection) {
             if (connected && !isFinishing()) {
@@ -5220,6 +5326,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             latestSessionPerfStatsElapsedMs = SystemClock.elapsedRealtime();
             latestSessionPerfStats = stats;
         }
+        sampleVulkanPerfStats();
         if (!prefConfig.enablePerfOverlay) {
             return;
         }
@@ -5310,23 +5417,44 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             builder.append(nonEmpty(stats.codecName, "--"));
             builder.append("  ");
         }
+        String liteRenderModeBadge = buildLiteRenderModeBadge();
+        if (liteRenderModeBadge != null) {
+            builder.append(liteRenderModeBadge).append("  ");
+        }
         if (fsrEnabled) {
             builder.append(buildFsrPerfLabel()).append("  ");
         }
         if (stereo3dEnabled) {
             builder.append(buildStereo3dPerfLabel()).append("  ");
         }
+        String vulkanFgBadge = vulkanActive ? VulkanPerfFormatter.formatLiteBadge(latestVulkanStats) : null;
+        if (vulkanFgBadge != null) {
+            builder.append(vulkanFgBadge).append("  ");
+        }
         builder.append("延迟/解码：");
         builder.append(stats.networkLatencyMs).append(" ms / ");
         builder.append(stats.decodeTimeMs >= 0 ? String.format(Locale.US, "%.2f ms", stats.decodeTimeMs) : "--");
         builder.append("  丢包率：").append(String.format(Locale.US, "%.2f%%", stats.packetLossPercent));
-        builder.append("  FPS：").append(String.format(Locale.US, "%.2f", stats.totalFps));
+        builder.append("  FPS：").append(vulkanActive
+                ? VulkanPerfFormatter.formatLiteFps(
+                        stats.totalFps, latestVulkanRealFps + latestVulkanGenFps, latestVulkanStats)
+                : String.format(Locale.US, "%.2f", stats.totalFps));
         // EXTENSION DEVELOPMENT [EXT-REMOTE-VOICE] [MODIFIED] BEGIN
         if (isMicInUse()) {
         // EXTENSION DEVELOPMENT [EXT-REMOTE-VOICE] [MODIFIED] END
             builder.append(" Mic");
         }
         return builder.toString();
+    }
+
+    private String buildLiteRenderModeBadge() {
+        if (vulkanActive) {
+            return "VK";
+        }
+        if (glesRenderingEnabled) {
+            return "GX";
+        }
+        return null;
     }
 
     private String buildFsrPerfLabel() {
@@ -5368,13 +5496,29 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         }
         addPerfRow("编码", nonEmpty(stats.codecName, "--"));
         addPerfRow("目标码率", formatMbps(stats.targetBitrateKbps > 0 ? stats.targetBitrateKbps : prefConfig.bitrate));
-        addPerfRow("目标帧率", (stats.targetFps > 0 ? stats.targetFps : prefConfig.fps) + " FPS");
-        addPerfRow("实时帧率", formatFps(stats.totalFps));
+        int targetFpsVal = stats.targetFps > 0 ? stats.targetFps : prefConfig.fps;
+        addPerfRow("目标帧率", vulkanActive
+                ? VulkanPerfFormatter.formatFullTargetFps(targetFpsVal, latestVulkanStats)
+                : targetFpsVal + " FPS");
+        addPerfRow("实时帧率", vulkanActive
+                ? VulkanPerfFormatter.formatFullRealtimeFps(
+                        stats.totalFps, latestVulkanRealFps, latestVulkanGenFps, latestVulkanStats)
+                : formatFps(stats.totalFps));
         addPerfRow("视频码率", formatRate(stats.videoRateKbps));
         addPerfRow("音频码率", formatRate(stats.audioRateKbps));
         addPerfRow("累计视频流量", formatBytes(stats.videoBytes));
         addPerfRow("累计音频流量", formatBytes(stats.audioBytes));
-        addPerfRow("渲染方式", glesRenderingEnabled ? "GLES渲染" : "系统渲染");
+        String renderModeLabel = vulkanActive
+                ? "Vulkan渲染"
+                : (vulkanFallbackToSystem ? "系统渲染（Vulkan降级）"
+                        : (glesRenderingEnabled ? "GLES渲染" : "系统渲染"));
+        addPerfRow("渲染方式", renderModeLabel);
+        if (vulkanActive && latestVulkanStats.frameGenerationEnabled) {
+            addPerfRow("插帧状态",
+                    VulkanPerfFormatter.formatFrameGenStatusText(latestVulkanStats),
+                    true,
+                    VulkanPerfFormatter.getFrameGenStatusColor(latestVulkanStats));
+        }
         addPerfRow("3D输出", stereo3dEnabled
                 ? getStereo3dPackingDisplayName() + " "
                 + getStereoOutputSizeLabel() + getStereo3dAiSuffix()
@@ -5637,10 +5781,15 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         }
         return getFsrTargetDisplayName() + " / "
                 + getFsrSharpnessDisplayName() + " / "
-                + (isFsrNativeHdrOutputEnabled() ? "HDR" : "SDR");
+                + (vulkanActive ? (streamHdrEnabled ? "HDR" : "SDR") : (isFsrNativeHdrOutputEnabled() ? "HDR" : "SDR"));
     }
 
     private String buildRenderPipelineText() {
+        if (vulkanRenderingEnabled) {
+            return VulkanPerfFormatter.buildRenderPipelineText(
+                    vulkanFallbackToSystem, fsrEnabled, getFsrTargetDisplayName(),
+                    streamHdrEnabled, latestVulkanStats);
+        }
         if (!glesRenderingEnabled) {
             return "系统直出";
         }
@@ -6132,9 +6281,24 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     }
 
     public void toggleVirtualMouse() {
-        if (virtualMouseOverlay != null) {
-            virtualMouseOverlay.toggleEnabledForCurrentStream();
+        if (virtualMouseOverlay == null) {
+            return;
         }
+        if (!virtualMouseOverlay.isEnabledForCurrentStream()) {
+            if (multiGestureTouchpadController != null) {
+                Toast.makeText(this, R.string.virtual_mouse_blocked_multi_gesture_touchpad, Toast.LENGTH_SHORT).show();
+                return;
+            }
+            if (disableMouseModel) {
+                Toast.makeText(this, R.string.virtual_mouse_blocked_mouse_disabled, Toast.LENGTH_SHORT).show();
+                return;
+            }
+            if (getScreenMoveZoom()) {
+                Toast.makeText(this, R.string.virtual_mouse_blocked_screen_zoom, Toast.LENGTH_SHORT).show();
+                return;
+            }
+        }
+        virtualMouseOverlay.toggleEnabledForCurrentStream();
     }
 
     private boolean isBackgroundReconnectCandidate(int errorCode) {
@@ -6361,6 +6525,24 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             }
             renderTarget = fsrInputSurface;
         }
+        else if (vulkanActive && vulkanVideoBackend != null) {
+            Surface displaySurface = streamView.getHolder().getSurface();
+            if (!surfaceCreated || displaySurface == null || !displaySurface.isValid()) {
+                return;
+            }
+            if (vulkanVideoBackend.setDisplaySurface(displaySurface)) {
+                vulkanVideoBackend.setDisplayRefreshRate(getCurrentDisplayRefreshRate());
+                renderTarget = vulkanVideoBackend.getInputSurface();
+                if (renderTarget == null || !renderTarget.isValid()) {
+                    fallbackVulkanToSystem("Vulkan 恢复表面失败");
+                    renderTarget = displaySurface;
+                }
+            }
+            else {
+                fallbackVulkanToSystem("Vulkan 恢复表面失败");
+                renderTarget = displaySurface;
+            }
+        }
         else {
             renderTarget = streamView.getHolder().getSurface();
             if (!surfaceCreated || renderTarget == null || !renderTarget.isValid()) {
@@ -6369,9 +6551,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         }
 
         // SurfaceView may reuse its Java Surface after replacing the native BufferQueue.
-        // Rebind direct output on resume even when the Java object is unchanged. GLES owns
-        // a separate input Surface, so its unchanged target can remain attached.
-        decoderRenderer.setRenderTarget(renderTarget, !glesRenderingEnabled);
+        // Rebind direct output on resume even when the Java object is unchanged. GLES and
+        // Vulkan own separate input Surfaces, so unchanged targets can remain attached.
+        decoderRenderer.setRenderTarget(renderTarget, !glesRenderingEnabled && !vulkanActive);
         decoderRenderer.notifyVideoForeground();
         if (audioRenderer != null) {
             audioRenderer.setBackgrounded(false);
@@ -6585,6 +6767,22 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 if (conn != null) {
                     conn.sendMouseHScroll((byte) Math.max(Byte.MIN_VALUE,
                             Math.min(Byte.MAX_VALUE, ticks)));
+                }
+            }
+
+            @Override
+            public void sendHighResVerticalScroll(int amount) {
+                if (conn != null) {
+                    conn.sendMouseHighResScroll((short) Math.max(Short.MIN_VALUE,
+                            Math.min(Short.MAX_VALUE, amount)));
+                }
+            }
+
+            @Override
+            public void sendHighResHorizontalScroll(int amount) {
+                if (conn != null) {
+                    conn.sendMouseHighResHScroll((short) Math.max(Short.MIN_VALUE,
+                            Math.min(Short.MAX_VALUE, amount)));
                 }
             }
         });
@@ -7070,6 +7268,196 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 || prefConfig.videoRenderMode == PreferenceConfiguration.VideoRenderMode.GLES;
     }
 
+    private boolean isVulkanRenderingEnabled() {
+        return !stereo3dEnabled
+                && prefConfig.videoRenderMode == PreferenceConfiguration.VideoRenderMode.VULKAN
+                && OptionalVulkanVideoLoader.isModuleIncluded();
+    }
+
+    private boolean isVulkanFrameGenRequested() {
+        return prefConfig != null
+                && PreferenceConfiguration.isVulkanFrameGenEnabled(prefConfig.vulkanFrameGenMode);
+    }
+
+    public boolean isVulkanRenderingActive() {
+        return vulkanActive && vulkanVideoBackend != null && !vulkanFallbackToSystem;
+    }
+
+    public void setVulkanFrameGenerationEnabled(boolean enabled) {
+        if (!isVulkanRenderingActive()) {
+            return;
+        }
+        prefConfig.vulkanFrameGenMode = enabled
+                ? PreferenceConfiguration.VULKAN_FRAME_GEN_2X
+                : PreferenceConfiguration.VULKAN_FRAME_GEN_OFF;
+        if (decoderRenderer != null) {
+            decoderRenderer.setTagFrameGenTimestamps(enabled);
+        }
+        vulkanVideoBackend.setFrameGenerationEnabled(enabled);
+        desiredRefreshRate = prepareDisplayForRendering();
+        if (streamView != null && surfaceCreated) {
+            Surface surface = streamView.getHolder().getSurface();
+            if (surface != null && surface.isValid()) {
+                float targetHz = getDesiredDisplayTargetFps();
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    surface.setFrameRate(targetHz,
+                            Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE,
+                            Surface.CHANGE_FRAME_RATE_ALWAYS);
+                }
+                else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    surface.setFrameRate(targetHz,
+                            Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE);
+                }
+            }
+        }
+        vulkanVideoBackend.setDisplayRefreshRate(getCurrentDisplayRefreshRate());
+        lastVulkanStatsElapsedMs = 0L;
+        latestVulkanRealFps = 0f;
+        latestVulkanGenFps = 0f;
+        logSessionInfo("VULKAN_FG", "热切换插帧=" + (enabled ? "2x" : "关闭")
+                + ", displayHz=" + getCurrentDisplayRefreshRate());
+        Toast.makeText(this, enabled ? "Vulkan 2x 插帧已开启" : "Vulkan 插帧已关闭",
+                Toast.LENGTH_SHORT).show();
+    }
+
+    private float getCurrentDisplayRefreshRate() {
+        Display activeDisplay = getActiveRenderDisplay();
+        if (activeDisplay != null) {
+            float hz = activeDisplay.getRefreshRate();
+            if (hz > 0f && !Float.isNaN(hz) && !Float.isInfinite(hz)) {
+                return hz;
+            }
+        }
+        return desiredRefreshRate > 0f ? desiredRefreshRate : prefConfig.fps;
+    }
+
+    private Surface prepareVulkanRenderTargetIfEnabled(Surface displaySurface) {
+        if (!vulkanRenderingEnabled || vulkanFallbackToSystem || displaySurface == null) {
+            return displaySurface;
+        }
+        VulkanVideoBackend backend = OptionalVulkanVideoLoader.load(this);
+        if (!backend.isAvailable()) {
+            fallbackVulkanToSystem("Vulkan 私有模块不可用");
+            return displaySurface;
+        }
+        int upscaleHeight = VulkanPerfFormatter.computeUpscaleHeight(getFsrTarget());
+        VulkanVideoConfig cfg = new VulkanVideoConfig(
+                prefConfig.width,
+                prefConfig.height,
+                streamHdrEnabled,
+                upscaleHeight,
+                getFsrSharpness(),
+                isVulkanFrameGenRequested(),
+                prefConfig.fps,
+                getCurrentDisplayRefreshRate());
+        if (!backend.create(displaySurface, cfg) || backend.getInputSurface() == null) {
+            backend.release();
+            fallbackVulkanToSystem("Vulkan 初始化失败");
+            return displaySurface;
+        }
+        vulkanVideoBackend = backend;
+        vulkanActive = true;
+        decoderRenderer.setForceImmediateRendering(true);
+        decoderRenderer.setTagFrameGenTimestamps(isVulkanFrameGenRequested());
+        registerVulkanDisplayListener();
+        latestVulkanStats = backend.getStats();
+        return backend.getInputSurface();
+    }
+
+    private void fallbackVulkanToSystem(String reason) {
+        if (vulkanFallbackToSystem) {
+            return;
+        }
+        vulkanFallbackToSystem = true;
+        vulkanActive = false;
+        fsrEnabled = false;
+        latestVulkanStats = VulkanFrameStats.EMPTY;
+        if (decoderRenderer != null) {
+            decoderRenderer.setTagFrameGenTimestamps(false);
+        }
+        releaseVulkanVideoBackend();
+        logSessionWarn("VULKAN", reason + "，已回退系统渲染");
+        runOnUiThread(() -> Toast.makeText(Game.this,
+                "Vulkan 渲染不可用，已自动回退系统渲染", Toast.LENGTH_LONG).show());
+    }
+
+    private void registerVulkanDisplayListener() {
+        if (vulkanDisplayListener != null) {
+            return;
+        }
+        vulkanDisplayManager = (DisplayManager) getSystemService(Context.DISPLAY_SERVICE);
+        if (vulkanDisplayManager == null) {
+            return;
+        }
+        vulkanDisplayListener = new DisplayManager.DisplayListener() {
+            @Override
+            public void onDisplayAdded(int displayId) {}
+
+            @Override
+            public void onDisplayRemoved(int displayId) {}
+
+            @Override
+            public void onDisplayChanged(int displayId) {
+                VulkanVideoBackend backend = vulkanVideoBackend;
+                if (vulkanActive && backend != null) {
+                    backend.setDisplayRefreshRate(getCurrentDisplayRefreshRate());
+                }
+            }
+        };
+        vulkanDisplayManager.registerDisplayListener(vulkanDisplayListener, new Handler(Looper.getMainLooper()));
+    }
+
+    private void releaseVulkanVideoBackend() {
+        if (vulkanDisplayManager != null && vulkanDisplayListener != null) {
+            vulkanDisplayManager.unregisterDisplayListener(vulkanDisplayListener);
+            vulkanDisplayListener = null;
+        }
+        if (vulkanVideoBackend != null) {
+            vulkanVideoBackend.release();
+            vulkanVideoBackend = null;
+        }
+        vulkanActive = false;
+    }
+
+    private void sampleVulkanPerfStats() {
+        VulkanVideoBackend backend = vulkanVideoBackend;
+        if (!vulkanActive || backend == null) {
+            return;
+        }
+        VulkanFrameStats snapshot = backend.getStats();
+        latestVulkanStats = snapshot;
+        if (snapshot.status < 0) {
+            runOnUiThread(() -> {
+                if (vulkanActive && streamView != null && surfaceCreated) {
+                    Surface direct = streamView.getHolder().getSurface();
+                    fallbackVulkanToSystem("Vulkan 运行期渲染异常");
+                    if (direct != null && direct.isValid() && decoderRenderer != null) {
+                        decoderRenderer.setRenderTarget(direct, true);
+                    }
+                }
+            });
+            return;
+        }
+        long nowMs = SystemClock.elapsedRealtime();
+        if (lastVulkanStatsElapsedMs > 0L && nowMs > lastVulkanStatsElapsedMs) {
+            float dtSec = (nowMs - lastVulkanStatsElapsedMs) / 1000.0f;
+            if (dtSec >= 0.25f) {
+                long dReal = Math.max(0L, snapshot.realFrames - lastVulkanRealFrames);
+                long dGen = Math.max(0L, snapshot.generatedFrames - lastVulkanGeneratedFrames);
+                latestVulkanRealFps = dReal / dtSec;
+                latestVulkanGenFps = dGen / dtSec;
+                lastVulkanStatsElapsedMs = nowMs;
+                lastVulkanRealFrames = snapshot.realFrames;
+                lastVulkanGeneratedFrames = snapshot.generatedFrames;
+            }
+        }
+        else {
+            lastVulkanStatsElapsedMs = nowMs;
+            lastVulkanRealFrames = snapshot.realFrames;
+            lastVulkanGeneratedFrames = snapshot.generatedFrames;
+        }
+    }
+
     private boolean isStereo3dEnabled() {
         return PreferenceConfiguration.isStereo3dModeEnabled(prefConfig.stereo3dMode);
     }
@@ -7093,7 +7481,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     }
 
     private boolean isFsrEnabled() {
-        return glesRenderingEnabled && !"off".equalsIgnoreCase(getFsrTarget());
+        return (glesRenderingEnabled || (vulkanRenderingEnabled && !vulkanFallbackToSystem))
+                && !"off".equalsIgnoreCase(getFsrTarget());
     }
 
     private float getStereo3dDepthStrength() {
@@ -7359,6 +7748,15 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 stats.videoRateKbps, stats.audioRateKbps, rttMs, rttVarianceMs,
                 stats.frameLossPercent, stats.decodeTimeMs, stats.hostProcessingLatencyMs,
                 statsAgeMs));
+        if (vulkanActive) {
+            VulkanFrameStats vStats = latestVulkanStats;
+            logSessionInfo("VULKAN_FG", String.format(Locale.US,
+                    "state=%s enabled=%s ready=%s real=%,d gen=%,d skipped=%,d late=%,d refreshBypass=%,d seqGap=%,d maxWorkMs=%.2f displayHz=%.1f",
+                    vStats.state.name(), vStats.frameGenerationEnabled, vStats.frameGenerationReady,
+                    vStats.realFrames, vStats.generatedFrames, vStats.skippedMidpoints,
+                    vStats.lateMidpoints, vStats.refreshBypasses, vStats.sequenceGaps,
+                    vStats.maxWorkMs, vStats.displayHz));
+        }
         reporter.record(stats, MoonBridge.getRtpStats(), rttMs, rttVarianceMs, statsAgeMs,
                 streamNetworkMonitor != null
                         ? streamNetworkMonitor.getCurrentSummary() : "unavailable",
