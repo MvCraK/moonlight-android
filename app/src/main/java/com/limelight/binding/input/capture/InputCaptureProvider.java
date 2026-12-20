@@ -46,4 +46,6 @@ public abstract class InputCaptureProvider {
     }
 
     public void onWindowFocusChanged(boolean focusActive) {}
+
+    public void onPointerCaptureChanged(boolean hasCapture) {}
 }

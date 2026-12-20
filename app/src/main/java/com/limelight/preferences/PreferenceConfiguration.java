@@ -340,10 +340,16 @@ public class PreferenceConfiguration {
     public int mouseTouchPadSensitityX;
     public int mouseTouchPadSensitityY;
 
-    // 外设触控板灵敏度
-    public int externalTouchPadSensitityX;
-    public int externalTouchPadSensitityY;
-    public int externalTouchPadScrollAmount;
+    public static final String MOUSE_SENSITIVITY_X_PREF = "external_mouse_sensitivity_x";
+    public static final String MOUSE_SENSITIVITY_Y_PREF = "external_mouse_sensitivity_y";
+    public static final String TOUCHPAD_SENSITIVITY_X_PREF = "touchpad_equipment_view_x";
+    public static final String TOUCHPAD_SENSITIVITY_Y_PREF = "touchpad_equipment_view_y";
+    public static final String TOUCHPAD_SCROLL_PREF = "touchpad_equipment_amount";
+    public volatile int externalMouseSensitivityX = 100;
+    public volatile int externalMouseSensitivityY = 100;
+    public int externalTouchpadSensitivityX = 100;
+    public int externalTouchpadSensitivityY = 100;
+    public int externalTouchPadScrollAmount = 5;
 
     //多点触控模式
     public boolean enableMultiTouchScreen;
@@ -854,6 +860,40 @@ public class PreferenceConfiguration {
                 Build.FINGERPRINT.contains("PPR1.180610.011/4079208_2235.1395");
     }
 
+    private static int pointerPercent(SharedPreferences prefs, String key, int fallback) {
+        return Math.max(10, Math.min(300, prefs.getInt(key, fallback)));
+    }
+
+    void readExternalPointerSensitivity(SharedPreferences prefs) {
+        externalTouchpadSensitivityX = pointerPercent(prefs, TOUCHPAD_SENSITIVITY_X_PREF, 100);
+        externalTouchpadSensitivityY = pointerPercent(prefs, TOUCHPAD_SENSITIVITY_Y_PREF, 100);
+        externalMouseSensitivityX = pointerPercent(prefs, MOUSE_SENSITIVITY_X_PREF, externalTouchpadSensitivityX);
+        externalMouseSensitivityY = pointerPercent(prefs, MOUSE_SENSITIVITY_Y_PREF, externalTouchpadSensitivityY);
+        externalTouchPadScrollAmount = Math.max(1, Math.min(30, prefs.getInt(TOUCHPAD_SCROLL_PREF, 5)));
+
+        // Snapshot the formerly shared values once per profile, including fresh defaults.
+        // Later touchpad edits must never change the mouse on the next stream.
+        if (!prefs.contains(MOUSE_SENSITIVITY_X_PREF) || !prefs.contains(MOUSE_SENSITIVITY_Y_PREF)) {
+            prefs.edit()
+                    .putInt(MOUSE_SENSITIVITY_X_PREF, externalMouseSensitivityX)
+                    .putInt(MOUSE_SENSITIVITY_Y_PREF, externalMouseSensitivityY)
+                    .apply();
+        }
+    }
+
+    public void resetExternalPointerSensitivity(SharedPreferences prefs) {
+        externalMouseSensitivityX = externalMouseSensitivityY = 100;
+        externalTouchpadSensitivityX = externalTouchpadSensitivityY = 100;
+        externalTouchPadScrollAmount = 5;
+        prefs.edit()
+                .putInt(MOUSE_SENSITIVITY_X_PREF, externalMouseSensitivityX)
+                .putInt(MOUSE_SENSITIVITY_Y_PREF, externalMouseSensitivityY)
+                .putInt(TOUCHPAD_SENSITIVITY_X_PREF, externalTouchpadSensitivityX)
+                .putInt(TOUCHPAD_SENSITIVITY_Y_PREF, externalTouchpadSensitivityY)
+                .putInt(TOUCHPAD_SCROLL_PREF, externalTouchPadScrollAmount)
+                .apply();
+    }
+
     public static PreferenceConfiguration readPreferences(Context context) {
         SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
         PreferenceConfiguration config = new PreferenceConfiguration();
@@ -1122,9 +1162,7 @@ public class PreferenceConfiguration {
 
         config.mouseTouchPadSensitityX=prefs.getInt("seekbar_mouse_touchpad_sensitivity_x_opacity",100);
         config.mouseTouchPadSensitityY=prefs.getInt("seekbar_mouse_touchpad_sensitivity_y_opacity",100);
-        config.externalTouchPadSensitityX=prefs.getInt("touchpad_equipment_view_x",100);
-        config.externalTouchPadSensitityY=prefs.getInt("touchpad_equipment_view_y",100);
-        config.externalTouchPadScrollAmount=prefs.getInt("touchpad_equipment_amount",5);
+        config.readExternalPointerSensitivity(prefs);
 
         config.uiThemeColorWhite=prefs.getBoolean("checkbox_ui_theme_white",true);
         config.quickSoftKeyboardFingers=prefs.getInt("touch_number_quick_soft_keyboard",0);
