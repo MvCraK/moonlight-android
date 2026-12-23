@@ -7,12 +7,15 @@ import com.limelight.LimeLog;
 import com.limelight.R;
 import com.limelight.binding.input.evdev.EvdevCaptureProviderShim;
 import com.limelight.binding.input.evdev.EvdevListener;
+import com.limelight.log.StreamSessionLogger;
 
 public class InputCaptureManager {
-    public static InputCaptureProvider getInputCaptureProvider(Activity activity, EvdevListener rootListener) {
+    public static InputCaptureProvider getInputCaptureProvider(Activity activity, EvdevListener rootListener,
+                                                               StreamSessionLogger sessionLogger) {
         if (AndroidNativePointerCaptureProvider.isCaptureProviderSupported()) {
             LimeLog.info("Using Android O+ native mouse capture");
-            return new AndroidNativePointerCaptureProvider(activity, activity.findViewById(R.id.surfaceView));
+            return new AndroidNativePointerCaptureProvider(activity, activity.findViewById(R.id.surfaceView),
+                    sessionLogger);
         }
         // LineageOS implemented broken NVIDIA capture extensions, so avoid using them on root builds.
         // See https://github.com/LineageOS/android_frameworks_base/commit/d304f478a023430f4712dbdc3ee69d9ad02cebd3

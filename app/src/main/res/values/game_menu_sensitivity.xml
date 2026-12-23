@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="external_mouse_sensitivity_title">外接鼠标灵敏度</string>
+    <string name="external_touchpad_sensitivity_title">外接触控板灵敏度</string>
+    <string name="external_pointer_x_percent">X 轴：%1$d%%</string>
+    <string name="external_pointer_y_percent">Y 轴：%1$d%%</string>
+    <string name="external_touchpad_scroll_speed">双指滚动速度：%1$d</string>
+
+    <style name="ExternalPointerSensitivityBar">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:min">10</item>
+        <item name="android:max">300</item>
+        <item name="android:progress">100</item>
+        <item name="android:splitTrack">false</item>
+        <item name="android:thumb">@android:color/transparent</item>
+        <item name="android:progressDrawable">@drawable/ic_game_menu_seek_bg</item>
+    </style>
+
+    <style name="ExternalPointerSensitivityValue">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:layout_marginStart">20dp</item>
+        <item name="android:layout_marginTop">4dp</item>
+        <item name="android:textColor">@android:color/white</item>
+        <item name="android:textStyle">italic</item>
+        <item name="android:textSize">10dp</item>
+    </style>
+</resources>

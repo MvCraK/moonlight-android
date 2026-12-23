@@ -7,6 +7,7 @@ import com.limelight.binding.audio.AndroidAudioRenderer;
 import com.limelight.binding.input.ControllerHandler;
 import com.limelight.binding.input.KeyboardTranslator;
 import com.limelight.binding.input.MouseMiddleButtonState;
+import com.limelight.binding.input.RelativePointerMotion;
 import com.limelight.binding.input.StylusInputRouter;
 import com.limelight.binding.input.TouchpadRotation;
 import com.limelight.binding.input.haptics.OptionalPcmHapticsLoader;
@@ -230,6 +231,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     private int lastButtonState = 0;
     private final MouseMiddleButtonState mouseMiddleButtonState = new MouseMiddleButtonState();
+    private final RelativePointerMotion mouseMotion = new RelativePointerMotion();
+    private final RelativePointerMotion touchpadMotion = new RelativePointerMotion();
+    private final RelativePointerMotion evdevMouseMotion = new RelativePointerMotion();
     private float externalTouchpadScrollRemainderX = 0f;
     private float externalTouchpadScrollRemainderY = 0f;
 
@@ -839,7 +843,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         performanceOverlayBig = findViewById(R.id.performanceOverlayBig);
         performanceOverlayBigContent = findViewById(R.id.performanceOverlayBigContent);
 
-        inputCaptureProvider = InputCaptureManager.getInputCaptureProvider(this, this);
+        inputCaptureProvider = InputCaptureManager.getInputCaptureProvider(this, this, streamSessionLogger);
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             streamView.setOnCapturedPointerListener(new View.OnCapturedPointerListener() {
@@ -1960,6 +1964,32 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         return true;
     }
 
+    private void cancelGrabbedInput() {
+        cancelStylusInput();
+        cancelMouseMiddleButtonFallback();
+        releasePointerInput();
+    }
+
+    private void releasePointerInput() {
+        mouseMotion.reset();
+        touchpadMotion.reset();
+        externalTouchpadScrollRemainderX = 0f;
+        externalTouchpadScrollRemainderY = 0f;
+        if (controllerHandler != null) {
+            controllerHandler.releaseSystemTouchpads();
+        }
+    }
+
+    @Override
+    public void onPointerCaptureChanged(boolean hasCapture) {
+        if (!hasCapture) {
+            releasePointerInput();
+        }
+        if (inputCaptureProvider != null) {
+            inputCaptureProvider.onPointerCaptureChanged(hasCapture);
+        }
+    }
+
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
@@ -1967,8 +1997,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         // EXTENSION DEVELOPMENT [EXT-REMOTE-VOICE] [MODIFIED] BEGIN
         if (!hasFocus && !transientImmersiveSyncLoss) {
             voice.reset();
-            cancelStylusInput();
-            cancelMouseMiddleButtonFallback();
+            cancelGrabbedInput();
         }
         // EXTENSION DEVELOPMENT [EXT-REMOTE-VOICE] [MODIFIED] END
 
@@ -2788,8 +2817,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     private void setInputGrabState(boolean grab) {
         if (!grab) {
-            cancelStylusInput();
-            cancelMouseMiddleButtonFallback();
+            cancelGrabbedInput();
         }
         // Grab/ungrab the mouse cursor
         if (grab) {
@@ -3939,55 +3967,34 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 // significantly different than before.
                 boolean mouseSource = eventSource == InputDevice.SOURCE_MOUSE ||
                         eventSource == InputDevice.SOURCE_MOUSE_RELATIVE;
-                int mouseRotation = mouseSource ? prefConfig.mouseRotation : 0;
                 if (inputCaptureProvider.eventHasRelativeMouseAxes(event)) {
-                    // Send the deltas straight from the motion event
+                    // Use the event source, not the device's combined mouse/touchpad capabilities.
+                    boolean touchpad = eventSource == InputDevice.SOURCE_TOUCHPAD;
                     float rawDeltaX = inputCaptureProvider.getRelativeAxisX(event);
                     float rawDeltaY = inputCaptureProvider.getRelativeAxisY(event);
-                    int rotation = eventSource == InputDevice.SOURCE_TOUCHPAD
-                            ? prefConfig.touchpadRotation : mouseRotation;
-                    if (rotation != 0) {
-                        float originalX = rawDeltaX;
-                        rawDeltaX = TouchpadRotation.x(originalX, rawDeltaY, rotation);
-                        rawDeltaY = TouchpadRotation.y(originalX, rawDeltaY, rotation);
-                    }
-                    short deltaX = (short)(rawDeltaX * prefConfig.externalTouchPadSensitityX * 0.01f);
-                    short deltaY = (short)(rawDeltaY * prefConfig.externalTouchPadSensitityY * 0.01f);
-
-                    if (deltaX != 0 || deltaY != 0) {
-                        boolean isTwoFingerTouchpadScroll =
-                                eventSource == InputDevice.SOURCE_TOUCHPAD &&
-                                        event.getPointerCount() == 2 &&
-                                        event.getActionMasked() == MotionEvent.ACTION_MOVE;
-
-                        if (isTwoFingerTouchpadScroll) {
-                            float scrollFactor = prefConfig.externalTouchPadScrollAmount * EXTERNAL_TOUCHPAD_SCROLL_FACTOR;
-                            externalTouchpadScrollRemainderX += -rawDeltaX * scrollFactor;
-                            externalTouchpadScrollRemainderY += -rawDeltaY * scrollFactor;
-
-                            short hScroll = 0;
-                            short vScroll = 0;
-
-                            if (Math.abs(externalTouchpadScrollRemainderX) >= 1f) {
-                                hScroll = (short) externalTouchpadScrollRemainderX;
-                                externalTouchpadScrollRemainderX -= hScroll;
-                            }
-                            if (Math.abs(externalTouchpadScrollRemainderY) >= 1f) {
-                                vScroll = (short) externalTouchpadScrollRemainderY;
-                                externalTouchpadScrollRemainderY -= vScroll;
-                            }
-
-                            if (vScroll != 0) {
-                                conn.sendMouseHighResScroll(vScroll);
-                            }
-                            if (hScroll != 0) {
-                                conn.sendMouseHighResHScroll(hScroll);
-                            }
+                    if (touchpad && event.getPointerCount() == 2 && action == MotionEvent.ACTION_MOVE) {
+                        // Scroll speed is independent of both cursor sensitivity settings.
+                        float factor = prefConfig.externalTouchPadScrollAmount * EXTERNAL_TOUCHPAD_SCROLL_FACTOR;
+                        int rotation = prefConfig.touchpadRotation;
+                        externalTouchpadScrollRemainderX -= TouchpadRotation.x(rawDeltaX, rawDeltaY, rotation) * factor;
+                        externalTouchpadScrollRemainderY -= TouchpadRotation.y(rawDeltaX, rawDeltaY, rotation) * factor;
+                        short hScroll = (short) externalTouchpadScrollRemainderX;
+                        short vScroll = (short) externalTouchpadScrollRemainderY;
+                        if (vScroll != 0) {
+                            externalTouchpadScrollRemainderY -= vScroll;
+                            conn.sendMouseHighResScroll(vScroll);
                         }
-                        else {
-                            externalTouchpadScrollRemainderX = 0f;
-                            externalTouchpadScrollRemainderY = 0f;
-
+                        if (hScroll != 0) {
+                            externalTouchpadScrollRemainderX -= hScroll;
+                            conn.sendMouseHighResHScroll(hScroll);
+                        }
+                    }
+                    else {
+                        RelativePointerMotion motion = touchpad ? touchpadMotion : mouseMotion;
+                        motion.update(prefConfig, touchpad, event.getDeviceId(), rawDeltaX, rawDeltaY);
+                        short deltaX = motion.deltaX();
+                        short deltaY = motion.deltaY();
+                        if (deltaX != 0 || deltaY != 0) {
                             if (prefConfig.absoluteMouseMode) {
                                 // NB: view may be null, but we can unconditionally use streamView because we don't need to adjust
                                 // relative axis deltas for the position of the streamView within the parent's coordinate system.
@@ -4027,7 +4034,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 }
                 else if (view != null) {
                     // Otherwise send absolute position based on the view for SOURCE_CLASS_POINTER
-                    updateMousePosition(view, event, mouseRotation);
+                    updateMousePosition(view, event, mouseSource ? prefConfig.mouseRotation : 0);
                 }
 
                 if (event.getActionMasked() == MotionEvent.ACTION_SCROLL) {
@@ -4038,6 +4045,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
                 if (eventSource == InputDevice.SOURCE_TOUCHPAD &&
                         event.getActionMasked() != MotionEvent.ACTION_MOVE) {
+                    touchpadMotion.reset();
                     externalTouchpadScrollRemainderX = 0f;
                     externalTouchpadScrollRemainderY = 0f;
                 }
@@ -4842,10 +4850,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
                 // Hide the mouse cursor after a short delay so pointer capture
                 // isn't disturbed while the startup overlay is transitioning out.
-                Handler h = new Handler(Looper.getMainLooper());
-                h.postDelayed(new Runnable() {
-                    @Override
-                    public void run() {
+                new Handler(Looper.getMainLooper()).postDelayed(() -> {
+                    // The stream may have been suspended or input released during the delay.
+                    if (connected && grabbedInput && !streamSessionBackgrounded &&
+                            !isFinishing() && !isDestroyed()) {
                         setInputGrabState(true);
                     }
                 }, 500);
@@ -5226,9 +5234,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     @Override
     public void evdevMouseMove(int deltaX, int deltaY) {
-        int rotation = prefConfig.mouseRotation;
-        mouseMove((int) TouchpadRotation.x(deltaX, deltaY, rotation),
-                (int) TouchpadRotation.y(deltaX, deltaY, rotation));
+        evdevMouseMotion.update(prefConfig, false, 0, deltaX, deltaY);
+        if (evdevMouseMotion.deltaX() != 0 || evdevMouseMotion.deltaY() != 0) {
+            mouseMove(evdevMouseMotion.deltaX(), evdevMouseMotion.deltaY());
+        }
     }
 
     public void mouseMove(int deltaX, int deltaY) {

@@ -4,25 +4,42 @@ import android.annotation.TargetApi;
 import android.app.Activity;
 import android.hardware.input.InputManager;
 import android.os.Build;
-import android.os.Handler;
-import android.os.Looper;
+import android.view.Display;
 import android.view.InputDevice;
 import android.view.MotionEvent;
 import android.view.View;
 
+import com.limelight.LimeLog;
+import com.limelight.log.StreamSessionLogger;
 
 // We extend AndroidPointerIconCaptureProvider because we want to also get the
 // pointer icon hiding behavior over our stream view just in case pointer capture
 // is unavailable on this system (ex: DeX, ChromeOS)
 @TargetApi(Build.VERSION_CODES.O)
 public class AndroidNativePointerCaptureProvider extends AndroidPointerIconCaptureProvider implements InputManager.InputDeviceListener {
+    private static final AbsolutePointerCapture absoluteCapture =
+            new AbsolutePointerCapture(Build.VERSION.SDK_INT, View.class);
     private final InputManager inputManager;
     private final View targetView;
+    private final StreamSessionLogger sessionLogger;
+    private final PointerCaptureRetry retry = new PointerCaptureRetry(this::requestCaptureIfReady);
+    private boolean compatibleDevicePresent;
 
-    public AndroidNativePointerCaptureProvider(Activity activity, View targetView) {
+    public AndroidNativePointerCaptureProvider(Activity activity, View targetView, StreamSessionLogger sessionLogger) {
         super(activity, targetView);
         this.inputManager = activity.getSystemService(InputManager.class);
         this.targetView = targetView;
+        this.sessionLogger = sessionLogger;
+    }
+
+    private void logCapture(String message) {
+        Display display = targetView.getDisplay();
+        String detail = "display=" + (display != null ? display.getDisplayId() : Display.INVALID_DISPLAY)
+                + " " + message;
+        LimeLog.info("PointerCapture: " + detail);
+        if (sessionLogger != null) {
+            sessionLogger.info("INPUT_CAPTURE", detail);
+        }
     }
 
     public static boolean isCaptureProviderSupported() {
@@ -33,28 +50,26 @@ public class AndroidNativePointerCaptureProvider extends AndroidPointerIconCaptu
     // present. This is a workaround for an Android 12 regression causing
     // incorrect mouse input when using the SPen.
     // https://github.com/moonlight-stream/moonlight-android/issues/1030
+    private boolean isCaptureCompatibleInputDevice(int id) {
+        InputDevice device = InputDevice.getDevice(id);
+        if (device == null) {
+            return false;
+        }
+
+        // Samsung's sec_touchpad advertises both TOUCHSCREEN and MOUSE.
+        // ChromeOS needs these hybrid devices for relative pointer input.
+        if (device.supportsSource(InputDevice.SOURCE_TOUCHSCREEN) &&
+                !targetView.getContext().getPackageManager().hasSystemFeature("org.chromium.arc.device_management")) {
+            return false;
+        }
+        return device.supportsSource(InputDevice.SOURCE_MOUSE) ||
+                device.supportsSource(InputDevice.SOURCE_MOUSE_RELATIVE) ||
+                device.supportsSource(InputDevice.SOURCE_TOUCHPAD);
+    }
+
     private boolean hasCaptureCompatibleInputDevice() {
         for (int id : InputDevice.getDeviceIds()) {
-            InputDevice device = InputDevice.getDevice(id);
-            if (device == null) {
-                continue;
-            }
-
-            // Skip touchscreens when considering compatible capture devices.
-            // Samsung devices on Android 12 will report a sec_touchpad device
-            // with SOURCE_TOUCHSCREEN, SOURCE_KEYBOARD, and SOURCE_MOUSE.
-            // Upon enabling pointer capture, that device will switch to
-            // SOURCE_KEYBOARD and SOURCE_TOUCHPAD.
-            // Only skip on non ChromeOS devices cause the ChromeOS pointer else
-            // gets disabled removing relative mouse capabilities
-            // on Chromebooks with touchscreens
-            if (device.supportsSource(InputDevice.SOURCE_TOUCHSCREEN) && !targetView.getContext().getPackageManager().hasSystemFeature("org.chromium.arc.device_management")) {
-                continue;
-            }
-
-            if (device.supportsSource(InputDevice.SOURCE_MOUSE) ||
-                    device.supportsSource(InputDevice.SOURCE_MOUSE_RELATIVE) ||
-                    device.supportsSource(InputDevice.SOURCE_TOUCHPAD)) {
+            if (isCaptureCompatibleInputDevice(id)) {
                 return true;
             }
         }
@@ -65,6 +80,7 @@ public class AndroidNativePointerCaptureProvider extends AndroidPointerIconCaptu
     @Override
     public void showCursor() {
         super.showCursor();
+        retry.cancel();
 
         // It is important to unregister the listener *before* releasing pointer capture,
         // because releasing pointer capture can cause an onInputDeviceChanged() callback
@@ -80,10 +96,46 @@ public class AndroidNativePointerCaptureProvider extends AndroidPointerIconCaptu
         // Listen for device events to enable/disable capture
         inputManager.registerInputDeviceListener(this, null);
 
-        // Capture now if we have a capture-capable device
-        if (hasCaptureCompatibleInputDevice()) {
+        retry.start(false);
+    }
+
+    private void requestCaptureIfReady(int attempt) {
+        if (!isCapturing || isCursorVisible) {
+            retry.cancel();
+            return;
+        }
+        boolean attached = targetView.isAttachedToWindow();
+        if (!attached || !targetView.hasWindowFocus()) {
+            logCapture("attempt=" + attempt + " skipped=" + (attached ? "no-focus" : "detached"));
+            return;
+        }
+        if (targetView.hasPointerCapture()) {
+            retry.onCaptureChanged(true);
+            return;
+        }
+        compatibleDevicePresent = hasCaptureCompatibleInputDevice();
+        if (!compatibleDevicePresent) {
+            // Enumeration can briefly lag behind display routing. Check again
+            // in the remaining slots, without logging every check on touch-only devices.
+            if (attempt == 0) {
+                logCapture("skipped=no-compatible-device");
+            }
+            return;
+        }
+
+        // Android 17 defaults to mouse gestures. Keep individual contacts and relative
+        // axes for both gamepad touchpads and our external trackpad gestures.
+        boolean absolute = absoluteCapture.tryRequest(targetView);
+        if (!absolute) {
             targetView.requestPointerCapture();
         }
+        logCapture("attempt=" + attempt + " requested=" + (absolute ? "ABSOLUTE" : "DEFAULT"));
+    }
+
+    @Override
+    public void onPointerCaptureChanged(boolean hasCapture) {
+        logCapture(hasCapture ? "acquired" : "released");
+        retry.onCaptureChanged(hasCapture);
     }
 
     @Override
@@ -92,6 +144,7 @@ public class AndroidNativePointerCaptureProvider extends AndroidPointerIconCaptu
         // doesn't support capturing the cursor while it's visible. Enabling pointer
         // capture implicitly hides the cursor.
         if (!focusActive || !isCapturing || isCursorVisible) {
+            retry.cancel();
             return;
         }
 
@@ -99,15 +152,12 @@ public class AndroidNativePointerCaptureProvider extends AndroidPointerIconCaptu
         // we have to delay a bit before requesting capture because otherwise
         // we'll hit the "requestPointerCapture called for a window that has no focus"
         // error and it will not actually capture the cursor.
-        Handler h = new Handler(Looper.getMainLooper());
-        h.postDelayed(new Runnable() {
-            @Override
-            public void run() {
-                if (hasCaptureCompatibleInputDevice()) {
-                    targetView.requestPointerCapture();
-                }
-            }
-        }, 500);
+        retry.start(true);
+    }
+
+    @Override
+    public void destroy() {
+        disableCapture();
     }
 
     @Override
@@ -144,28 +194,39 @@ public class AndroidNativePointerCaptureProvider extends AndroidPointerIconCaptu
 
     @Override
     public void onInputDeviceAdded(int deviceId) {
-        // Check if we've added a capture-compatible device
-        if (!targetView.hasPointerCapture() && hasCaptureCompatibleInputDevice()) {
-            targetView.requestPointerCapture();
+        if (isCaptureCompatibleInputDevice(deviceId)) {
+            updateCaptureDevices(true);
         }
     }
 
     @Override
     public void onInputDeviceRemoved(int deviceId) {
-        // Check if the capture-compatible device was removed
-        if (targetView.hasPointerCapture() && !hasCaptureCompatibleInputDevice()) {
-            targetView.releasePointerCapture();
-        }
+        updateCaptureDevices(false);
     }
 
     @Override
     public void onInputDeviceChanged(int deviceId) {
-        // Emulating a remove+add should be sufficient for our purposes.
-        //
-        // Note: This callback must be handled carefully because it can happen as a result of
-        // calling requestPointerCapture(). This can cause trackpad devices to gain SOURCE_MOUSE_RELATIVE
-        // and re-enter this callback.
-        onInputDeviceRemoved(deviceId);
-        onInputDeviceAdded(deviceId);
+        // Capture itself can change MOUSE to MOUSE_RELATIVE. Don't restart the
+        // retry window for every such configuration change.
+        updateCaptureDevices(false);
+    }
+
+    private void updateCaptureDevices(boolean added) {
+        if (!isCapturing || isCursorVisible) {
+            return;
+        }
+        boolean previouslyPresent = compatibleDevicePresent;
+        compatibleDevicePresent = added || hasCaptureCompatibleInputDevice();
+        if (!compatibleDevicePresent) {
+            if (previouslyPresent) {
+                retry.cancel();
+            }
+            if (targetView.hasPointerCapture()) {
+                targetView.releasePointerCapture();
+            }
+        } else if ((added || !previouslyPresent) && !targetView.hasPointerCapture() &&
+                targetView.hasWindowFocus()) {
+            retry.start(false);
+        }
     }
 }

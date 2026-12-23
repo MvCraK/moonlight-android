@@ -63,12 +63,6 @@ public class GameTouchFragment extends BaseGameMenuDialog implements View.OnClic
 
     private SeekBar sb_mouse_sc_amount;
     private TextView tx_mouse_sc_amount;
-    private SeekBar sb_touchpad_equipment_view_x;
-    private SeekBar sb_touchpad_equipment_view_y;
-    private SeekBar sb_touchpad_equipment_amount;
-    private TextView tx_touchpad_equipment_view_x;
-    private TextView tx_touchpad_equipment_view_y;
-    private TextView tx_touchpad_equipment_amount;
 
     @Override
     public void bindView(View v) {
@@ -99,12 +93,6 @@ public class GameTouchFragment extends BaseGameMenuDialog implements View.OnClic
 
         sb_mouse_sc_amount=v.findViewById(R.id.sb_mouse_sc_amount);
         tx_mouse_sc_amount=v.findViewById(R.id.tx_mouse_sc_amount);
-        sb_touchpad_equipment_view_x=v.findViewById(R.id.sb_touchpad_equipment_view_x);
-        sb_touchpad_equipment_view_y=v.findViewById(R.id.sb_touchpad_equipment_view_y);
-        sb_touchpad_equipment_amount=v.findViewById(R.id.sb_touchpad_equipment_amount);
-        tx_touchpad_equipment_view_x=v.findViewById(R.id.tx_touchpad_equipment_view_x);
-        tx_touchpad_equipment_view_y=v.findViewById(R.id.tx_touchpad_equipment_view_y);
-        tx_touchpad_equipment_amount=v.findViewById(R.id.tx_touchpad_equipment_amount);
 
         tx_title.setText(title);
         initViewData();
@@ -114,7 +102,7 @@ public class GameTouchFragment extends BaseGameMenuDialog implements View.OnClic
         initViewMouseGamePadView();
 
         initViewMouseSCView();
-        initViewExternalTouchPadView();
+        bindExternalPointerControls(v);
 
         ibtn_back.setOnClickListener(this);
         btn_touch_switch.setOnClickListener(this);
@@ -131,9 +119,6 @@ public class GameTouchFragment extends BaseGameMenuDialog implements View.OnClic
         sb_touchpad_view_y.setOnSeekBarChangeListener(this);
         sb_mouse_gamepad_sensitity.setOnSeekBarChangeListener(this);
         sb_mouse_sc_amount.setOnSeekBarChangeListener(this);
-        sb_touchpad_equipment_view_x.setOnSeekBarChangeListener(this);
-        sb_touchpad_equipment_view_y.setOnSeekBarChangeListener(this);
-        sb_touchpad_equipment_amount.setOnSeekBarChangeListener(this);
     }
 
     @Override
@@ -183,13 +168,49 @@ public class GameTouchFragment extends BaseGameMenuDialog implements View.OnClic
         tx_mouse_sc_amount.setText("距离："+prefConfig.mouseSCAmount);
     }
 
-    private void initViewExternalTouchPadView(){
-        sb_touchpad_equipment_view_x.setProgress(prefConfig.externalTouchPadSensitityX);
-        sb_touchpad_equipment_view_y.setProgress(prefConfig.externalTouchPadSensitityY);
-        sb_touchpad_equipment_amount.setProgress(prefConfig.externalTouchPadScrollAmount);
-        tx_touchpad_equipment_view_x.setText("X轴：" + prefConfig.externalTouchPadSensitityX + "%");
-        tx_touchpad_equipment_view_y.setText("Y轴：" + prefConfig.externalTouchPadSensitityY + "%");
-        tx_touchpad_equipment_amount.setText("滚轮速度：" + prefConfig.externalTouchPadScrollAmount);
+    private void bindExternalPointerControls(View root) {
+        bindExternalSlider(root, R.id.sb_external_mouse_x, R.id.tx_external_mouse_x,
+                R.string.external_pointer_x_percent, PreferenceConfiguration.MOUSE_SENSITIVITY_X_PREF,
+                prefConfig.externalMouseSensitivityX, 10, value -> prefConfig.externalMouseSensitivityX = value);
+        bindExternalSlider(root, R.id.sb_external_mouse_y, R.id.tx_external_mouse_y,
+                R.string.external_pointer_y_percent, PreferenceConfiguration.MOUSE_SENSITIVITY_Y_PREF,
+                prefConfig.externalMouseSensitivityY, 10, value -> prefConfig.externalMouseSensitivityY = value);
+        bindExternalSlider(root, R.id.sb_touchpad_equipment_view_x, R.id.tx_touchpad_equipment_view_x,
+                R.string.external_pointer_x_percent, PreferenceConfiguration.TOUCHPAD_SENSITIVITY_X_PREF,
+                prefConfig.externalTouchpadSensitivityX, 10, value -> prefConfig.externalTouchpadSensitivityX = value);
+        bindExternalSlider(root, R.id.sb_touchpad_equipment_view_y, R.id.tx_touchpad_equipment_view_y,
+                R.string.external_pointer_y_percent, PreferenceConfiguration.TOUCHPAD_SENSITIVITY_Y_PREF,
+                prefConfig.externalTouchpadSensitivityY, 10, value -> prefConfig.externalTouchpadSensitivityY = value);
+        bindExternalSlider(root, R.id.sb_touchpad_equipment_amount, R.id.tx_touchpad_equipment_amount,
+                R.string.external_touchpad_scroll_speed, PreferenceConfiguration.TOUCHPAD_SCROLL_PREF,
+                prefConfig.externalTouchPadScrollAmount, 1, value -> prefConfig.externalTouchPadScrollAmount = value);
+    }
+
+    private interface ExternalValueSetter {
+        void set(int value);
+    }
+
+    private void bindExternalSlider(View root, int sliderId, int labelId, int format, String key,
+                                    int value, int minimum, ExternalValueSetter setter) {
+        SeekBar slider = root.findViewById(sliderId);
+        TextView label = root.findViewById(labelId);
+        slider.setProgress(value);
+        label.setText(getString(format, value));
+        slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
+                if (!fromUser) return;
+                // SeekBar ignores android:min before API 26.
+                int adjusted = Math.max(minimum, progress);
+                if (adjusted != progress) bar.setProgress(adjusted);
+                setter.set(adjusted);
+                label.setText(getString(format, adjusted));
+                saveSetting(key, adjusted);
+            }
+
+            @Override public void onStartTrackingTouch(SeekBar bar) {}
+            @Override public void onStopTrackingTouch(SeekBar bar) {}
+        });
     }
 
     @Override
@@ -213,9 +234,7 @@ public class GameTouchFragment extends BaseGameMenuDialog implements View.OnClic
             //触控板模式灵敏度
             prefConfig.touchPadSensitivity=100;
             prefConfig.touchPadYSensitity=100;
-            prefConfig.externalTouchPadSensitityX=100;
-            prefConfig.externalTouchPadSensitityY=100;
-            prefConfig.externalTouchPadScrollAmount=5;
+            prefConfig.resetExternalPointerSensitivity(PreferenceManager.getDefaultSharedPreferences(getActivity()));
 
             prefConfig.mouseSCAmount=5;
 
@@ -227,9 +246,6 @@ public class GameTouchFragment extends BaseGameMenuDialog implements View.OnClic
             saveSetting("seekbar_mouse_touchpad_sensitivity_y_opacity",100);
             saveSetting("seekbar_touchpad_sensitivity_opacity",100);
             saveSetting("seekbar_touchpad_sensitivity_y_opacity",100);
-            saveSetting("touchpad_equipment_view_x",100);
-            saveSetting("touchpad_equipment_view_y",100);
-            saveSetting("touchpad_equipment_amount",5);
             saveSetting("mouse_gamepad_sensitity",100);
             saveSetting("mouse_sc_amount",5);
 
@@ -244,7 +260,7 @@ public class GameTouchFragment extends BaseGameMenuDialog implements View.OnClic
 
             initViewMouseGamePadView();
             initViewMouseSCView();
-            initViewExternalTouchPadView();
+            bindExternalPointerControls(getView());
 
             return;
         }
@@ -320,25 +336,6 @@ public class GameTouchFragment extends BaseGameMenuDialog implements View.OnClic
             saveSetting("mouse_sc_amount",progress);
             initViewMouseSCView();
         }
-
-        if(seekBar==sb_touchpad_equipment_view_x){
-            prefConfig.externalTouchPadSensitityX=progress;
-            saveSetting("touchpad_equipment_view_x",progress);
-            initViewExternalTouchPadView();
-        }
-
-        if(seekBar==sb_touchpad_equipment_view_y){
-            prefConfig.externalTouchPadSensitityY=progress;
-            saveSetting("touchpad_equipment_view_y",progress);
-            initViewExternalTouchPadView();
-        }
-
-        if(seekBar==sb_touchpad_equipment_amount){
-            prefConfig.externalTouchPadScrollAmount=progress;
-            saveSetting("touchpad_equipment_amount",progress);
-            initViewExternalTouchPadView();
-        }
-
     }
 
     @Override

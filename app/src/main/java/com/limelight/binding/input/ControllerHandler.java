@@ -643,6 +643,8 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
                 usbIpHandoffSlots |= getControllerNumberBit(context.controllerNumber);
             }
             LimeLog.info("Removed controller: "+context.name+" ("+deviceId+")");
+            // Releasing the slot resets buttons, but contacts use separate touch packets.
+            cancelSystemTouchpadContacts(context);
             inputDeviceContexts.remove(deviceId);
             releaseControllerNumber(context);
             context.destroy();
@@ -666,6 +668,7 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
         }
 
         LimeLog.info("Device changed: "+existingContext.name+" ("+deviceId+")");
+        cancelSystemTouchpadContacts(existingContext);
         // Migrate the existing context into this new one by moving any stateful elements
         InputDeviceContext newContext = createInputDeviceContextForDevice(device);
         newContext.migrateContext(existingContext);
@@ -683,6 +686,7 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
             return;
         }
 
+        releaseSystemTouchpads();
         stopAllHaptics();
 
         // Stop new device contexts from being created or used
@@ -832,6 +836,7 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
             return false;
         }
 
+        releaseSystemTouchpads();
         releaseMouseEmulationButtons();
         mouseEmulationActive = active;
         mainThreadHandler.removeCallbacks(mouseEmulationRunnable);
@@ -849,6 +854,7 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
         gameMenuVisible = visible;
         suppressRemoteControllerUntilNeutral = true;
         if (visible) {
+            releaseSystemTouchpads();
             releaseMouseEmulationButtons();
             sendNeutralForAssignedMouseControllers();
             clearSystemControllerStateForMenu();
@@ -2383,6 +2389,58 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
         return value / range.getRange();
     }
 
+    static int updateTouchpadPointers(int activePointers, byte touchType, int pointerId, int sendResult) {
+        // Only track events successfully queued for the host. A failed release can be retried.
+        if (sendResult != 0) {
+            return activePointers;
+        }
+        switch (touchType) {
+            case MoonBridge.LI_TOUCH_EVENT_DOWN:
+                return activePointers | (1 << pointerId);
+            case MoonBridge.LI_TOUCH_EVENT_UP:
+            case MoonBridge.LI_TOUCH_EVENT_CANCEL:
+                return activePointers & ~(1 << pointerId);
+            case MoonBridge.LI_TOUCH_EVENT_CANCEL_ALL:
+                return 0;
+            default:
+                return activePointers;
+        }
+    }
+
+    private boolean sendSystemTouchpadEvent(InputDeviceContext context, byte touchType, int pointerId,
+                                            float x, float y, float pressure) {
+        int result = conn.sendControllerTouchEvent((byte) context.controllerNumber, touchType,
+                pointerId, x, y, pressure);
+        context.activeTouchpadPointers = updateTouchpadPointers(
+                context.activeTouchpadPointers, touchType, pointerId, result);
+        return result != MoonBridge.LI_ERR_UNSUPPORTED;
+    }
+
+    private boolean cancelSystemTouchpadContacts(InputDeviceContext context) {
+        return context.activeTouchpadPointers != 0 &&
+                sendSystemTouchpadEvent(context, MoonBridge.LI_TOUCH_EVENT_CANCEL_ALL, 0, 0, 0, 0);
+    }
+
+    private boolean releaseSystemTouchpad(InputDeviceContext context) {
+        boolean handled = cancelSystemTouchpadContacts(context);
+        if ((context.inputMap & ControllerPacket.TOUCHPAD_FLAG) != 0 &&
+                (context.emulatingButtonFlags & EMULATING_TOUCHPAD) == 0) {
+            context.inputMap &= ~ControllerPacket.TOUCHPAD_FLAG;
+            sendControllerInputPacket(context);
+            handled = true;
+        }
+        return handled;
+    }
+
+    public synchronized void releaseSystemTouchpads() {
+        if (stopped) {
+            return;
+        }
+        for (int i = 0; i < inputDeviceContexts.size(); i++) {
+            releaseSystemTouchpad(inputDeviceContexts.valueAt(i));
+        }
+    }
+
     private boolean sendTouchpadEventForPointer(InputDeviceContext context, MotionEvent event, byte touchType, int pointerIndex) {
         float normalizedX = normalizeRawValueWithRange(event.getX(pointerIndex), context.touchpadXRange);
         float normalizedY = normalizeRawValueWithRange(event.getY(pointerIndex), context.touchpadYRange);
@@ -2390,20 +2448,34 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
                 normalizeRawValueWithRange(event.getPressure(pointerIndex), context.touchpadPressureRange)
                 : 0;
 
-        return conn.sendControllerTouchEvent((byte)context.controllerNumber, touchType,
-                event.getPointerId(pointerIndex),
-                normalizedX, normalizedY, normalizedPressure) != MoonBridge.LI_ERR_UNSUPPORTED;
+        return sendSystemTouchpadEvent(context, touchType, event.getPointerId(pointerIndex),
+                normalizedX, normalizedY, normalizedPressure);
     }
 
-    public boolean tryHandleTouchpadEvent(MotionEvent event) {
+    static boolean canStartGamepadFromTouchpad(int source, int action, boolean touchpadAsMouse) {
+        // A physical click still belongs to the gamepad when swipes control the mouse.
+        return source == InputDevice.SOURCE_TOUCHPAD &&
+                (action == MotionEvent.ACTION_BUTTON_PRESS ||
+                        (action == MotionEvent.ACTION_DOWN && !touchpadAsMouse));
+    }
+
+    public synchronized boolean tryHandleTouchpadEvent(MotionEvent event) {
+        if (stopped) {
+            return false;
+        }
         // Bail if this is not a touchpad or mouse event
         if (event.getSource() != InputDevice.SOURCE_TOUCHPAD &&
                 event.getSource() != InputDevice.SOURCE_MOUSE) {
             return false;
         }
 
-        // Only get a context if one already exists. We want to ensure we don't report non-gamepads.
+        // A touch can precede the first button or stick event. Only create a new
+        // controller for a confirmed gamepad, never for a standalone trackpad.
         InputDeviceContext context = inputDeviceContexts.get(event.getDeviceId());
+        if (context == null && canStartGamepadFromTouchpad(event.getSource(), event.getActionMasked(),
+                prefConfig.gamepadTouchpadAsMouse) && isGamepadWithJoystickAxes(event.getDevice())) {
+            context = getContextForEvent(event);
+        }
         if (context == null) {
             return false;
         }
@@ -2454,12 +2526,8 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
                 break;
 
             case MotionEvent.ACTION_CANCEL:
-                // ACTION_CANCEL applies to *all* pointers in the gesture, so it maps to CANCEL_ALL
-                // rather than CANCEL. For a single pointer cancellation, that's indicated via
-                // FLAG_CANCELED on a ACTION_POINTER_UP.
-                // https://developer.android.com/develop/ui/views/touch-and-input/gestures/multi
-                touchType = MoonBridge.LI_TOUCH_EVENT_CANCEL_ALL;
-                break;
+                // The click may be held even when swipes are routed to the mouse.
+                return releaseSystemTouchpad(context) && !prefConfig.gamepadTouchpadAsMouse;
 
             case MotionEvent.ACTION_BUTTON_PRESS:
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && event.getActionButton() == MotionEvent.BUTTON_PRIMARY) {
@@ -2495,6 +2563,10 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
             return false;
         }
 
+        // Touch packets bypass sendControllerInputPacket(), which normally assigns
+        // the player slot and announces the controller before sending input.
+        assignControllerNumberIfNeeded(context);
+
         if (event.getActionMasked() == MotionEvent.ACTION_MOVE) {
             // Move events may impact all active pointers
             for (int i = 0; i < event.getPointerCount(); i++) {
@@ -2504,11 +2576,6 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
                 }
             }
             return true;
-        }
-        else if (event.getActionMasked() == MotionEvent.ACTION_CANCEL) {
-            // Cancel impacts all active pointers
-            return conn.sendControllerTouchEvent((byte)context.controllerNumber, MoonBridge.LI_TOUCH_EVENT_CANCEL_ALL,
-                    0, 0, 0, 0) != MoonBridge.LI_ERR_UNSUPPORTED;
         }
         else {
             // Down and Up events impact the action index pointer
@@ -4714,6 +4781,7 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
         public int hatYAxis = -1;
         public boolean hatXAxisUsed, hatYAxisUsed;
 
+        int activeTouchpadPointers;
         InputDevice.MotionRange touchpadXRange;
         InputDevice.MotionRange touchpadYRange;
         InputDevice.MotionRange touchpadPressureRange;
