@@ -3,7 +3,9 @@ on:
   schedule:
     # GitHub drops scheduled runs under load, especially near the top of the hour.
     # Editing this line also re-registers the schedule after GitHub stops firing it.
-    - cron: '23 */2 * * *'
+    # Twice a day (13:23 and 01:23 in Beijing): GitHub disabled Actions on this fork
+    # in 2026-12, probably to save compute.
+    - cron: '23 5,17 * * *'
   workflow_dispatch:
 
 permissions:
