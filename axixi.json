@@ -1,15 +1,24 @@
 {
   "packageName": "com.mvcrak.moonlight.axixi",
   "latest": {
-    "versionCode": 2224,
+    "versionCode": 2227,
     "versionName": "26.12.20",
-    "commit": "af88643b21505f5a23655d582ad0b3aa6bad9e7a",
-    "size": 18929092,
-    "sha256": "1d86dc3e6c03879176e7b554c095790c95122ab1fdca42c9e30ea606850b40ea",
-    "apkUrl": "https://github.com/MvCraK/moonlight-android/releases/download/axixi-2224/axixi-2224.apk",
-    "notes": "ci(sync): Qt 改为每天同步两次，互查阈值放宽到 30 小时"
+    "commit": "01a3024d48c8d11d024d89ab2d1cb99b0f8066a2",
+    "size": 18933188,
+    "sha256": "1fabfe0fb185d525909789986c0542e0884ec888f05f83934b0852239d5d56d4",
+    "apkUrl": "https://github.com/MvCraK/moonlight-android/releases/download/axixi-2227/axixi-2227.apk",
+    "notes": "fix(voice): 远程语音改用独立接口，避免被官方麦克风回传接管"
   },
   "history": [
+    {
+      "versionCode": 2224,
+      "versionName": "26.12.20",
+      "commit": "af88643b21505f5a23655d582ad0b3aa6bad9e7a",
+      "size": 18929092,
+      "sha256": "1d86dc3e6c03879176e7b554c095790c95122ab1fdca42c9e30ea606850b40ea",
+      "apkUrl": "https://github.com/MvCraK/moonlight-android/releases/download/axixi-2224/axixi-2224.apk",
+      "notes": "ci(sync): Qt 改为每天同步两次，互查阈值放宽到 30 小时"
+    },
     {
       "versionCode": 2222,
       "versionName": "26.12.16",
