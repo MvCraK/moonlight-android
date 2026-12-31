@@ -24,7 +24,7 @@ final class VoiceFnConnection {
     private volatile boolean acknowledged;
     void open(String address, int port, byte[] key, AtomicBoolean cancelled) throws IOException, GeneralSecurityException {
         if (port <= 0 || port > 65535 || key == null || key.length != 32)
-            throw new IOException("请启动支持 Fn 的 StarCore Pro 构建 19 或更新版");
+            throw new IOException("主机未提供 Fn 语音控制，请确认 StarCore Pro 支持远程语音");
         socket.connect(new InetSocketAddress(address, port), 2500);
         socket.setSoTimeout(2500);
         socket.setTcpNoDelay(true);
