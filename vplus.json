@@ -1,15 +1,24 @@
 {
   "packageName": "com.mvcrak.moonlight.vplus",
   "latest": {
-    "versionCode": 2793,
-    "versionName": "12.18.19-rc.5",
-    "commit": "2436a153849693dba826f9e64df4605806ee8de8",
-    "size": 30294390,
-    "sha256": "ba767e4710702e993f2ce1103abfb49d7d55d3aa80334cc84379b3e95c11a827",
-    "apkUrl": "https://github.com/MvCraK/moonlight-android/releases/download/vplus-2793/vplus-2793.apk",
-    "notes": "Merge commit 'e0f4c7dfac85638194fe6a4eacad6ba557165e22' into vplus"
+    "versionCode": 2794,
+    "versionName": "12.19.1-rc.4",
+    "commit": "54e8d70a0daf5dc66587af33b871690d78431ae7",
+    "size": 30651194,
+    "sha256": "7843485bd95b67d14493329ad1214852235ebc6652307b74cdc8a58a83f3d798",
+    "apkUrl": "https://github.com/MvCraK/moonlight-android/releases/download/vplus-2794/vplus-2794.apk",
+    "notes": "Merge commit 'cae8578a1a557bdaa88937318ea469e23f0238b5' into vplus"
   },
   "history": [
+    {
+      "versionCode": 2793,
+      "versionName": "12.18.19-rc.5",
+      "commit": "2436a153849693dba826f9e64df4605806ee8de8",
+      "size": 30294390,
+      "sha256": "ba767e4710702e993f2ce1103abfb49d7d55d3aa80334cc84379b3e95c11a827",
+      "apkUrl": "https://github.com/MvCraK/moonlight-android/releases/download/vplus-2793/vplus-2793.apk",
+      "notes": "Merge commit 'e0f4c7dfac85638194fe6a4eacad6ba557165e22' into vplus"
+    },
     {
       "versionCode": 2792,
       "versionName": "12.18.19-rc.4",
