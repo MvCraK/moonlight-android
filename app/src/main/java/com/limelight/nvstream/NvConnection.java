@@ -194,8 +194,12 @@ public class NvConnection {
 
     /** Negotiate with the host before requesting permission to capture local audio. */
     public synchronized boolean prepareMicUplink() {
-        micUplinkUnsupported = false;
         // EXTENSION DEVELOPMENT [EXT-REMOTE-VOICE] [MODIFIED] BEGIN
+        return prepareMicUplink(false);
+    }
+
+    private boolean prepareMicUplink(boolean forVoice) {
+        micUplinkUnsupported = false;
         if (micSessionClosed) {
             lastMicUplinkMessage = "Stream ended";
             return false;
@@ -203,7 +207,9 @@ public class NvConnection {
         // EXTENSION DEVELOPMENT [EXT-REMOTE-VOICE] [MODIFIED] END
         try {
             NvHTTP http = new NvHTTP(context.serverAddress, context.httpsPort, uniqueId, context.serverCert, cryptoProvider);
-            if (http.requestMicUplink(context)) {
+            // EXTENSION DEVELOPMENT [EXT-REMOTE-VOICE] [MODIFIED] BEGIN
+            if (forVoice ? http.requestVoiceUplink(context) : http.requestMicUplink(context)) {
+            // EXTENSION DEVELOPMENT [EXT-REMOTE-VOICE] [MODIFIED] END
                 lastMicUplinkMessage = null;
                 return true;
             }
@@ -220,10 +226,10 @@ public class NvConnection {
 
     // EXTENSION DEVELOPMENT [EXT-REMOTE-VOICE] [MODIFIED] BEGIN
     public boolean startMicUplink() {
-        return startMicUplink(new AtomicBoolean());
+        return startMicUplink(new AtomicBoolean(), false);
     }
 
-    synchronized boolean startMicUplink(AtomicBoolean cancelled) {
+    synchronized boolean startMicUplink(AtomicBoolean cancelled, boolean forVoice) {
         if (cancelled.get()) return false;
         if (micSessionClosed) {
             lastMicUplinkMessage = "Stream ended";
@@ -235,7 +241,9 @@ public class NvConnection {
             lastMicUplinkMessage = "mic-uplink is already active";
             return true;
         }
-        if (!prepareMicUplink()) {
+        // EXTENSION DEVELOPMENT [EXT-REMOTE-VOICE] [MODIFIED] BEGIN
+        if (!prepareMicUplink(forVoice)) {
+        // EXTENSION DEVELOPMENT [EXT-REMOTE-VOICE] [MODIFIED] END
             return false;
         }
 

@@ -27,6 +27,8 @@ public final class VoiceInputExtension {
         boolean canSendInput();
         boolean prepareMicrophone();
         byte modifiers();
+        /** Voice input paused the game-menu microphone and could not resume it. */
+        void microphoneLost();
     }
 
     private View button;
@@ -44,9 +46,18 @@ public final class VoiceInputExtension {
                 new LinkedBlockingQueue<>(), runnable -> new Thread(runnable, "VoiceGesture"));
         input = new RemoteVoiceInput(new RemoteVoiceInput.Host() {
             @Override public boolean begin(AtomicBoolean cancelled, Runnable disconnected) {
-                return stream.beginVoiceGesture(cancelled, disconnected);
+                boolean started = stream.beginVoiceGesture(cancelled, disconnected);
+                if (!started) checkMicrophone();
+                return started;
             }
-            @Override public boolean end() { return stream.endVoiceGesture(); }
+            @Override public boolean end() {
+                boolean acknowledged = stream.endVoiceGesture();
+                checkMicrophone();
+                return acknowledged;
+            }
+            private void checkMicrophone() {
+                if (!stream.isMicUplinkActive()) activity.runOnUiThread(host::microphoneLost);
+            }
             @Override public void onUi(Runnable callback) { activity.runOnUiThread(callback); }
             @Override public void show(boolean waiting, boolean speaking) { touch.show(waiting, speaking); }
             @Override public void clickUnconfirmed() {

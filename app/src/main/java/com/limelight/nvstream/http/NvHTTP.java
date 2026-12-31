@@ -1291,11 +1291,26 @@ public class NvHTTP {
         return "1".equals(enabled);
     }
 
+    // EXTENSION DEVELOPMENT [EXT-REMOTE-VOICE] [MODIFIED] BEGIN
     public boolean requestMicUplink(ConnectionContext context) throws IOException, XmlPullParserException {
+        return requestMicUplink(context, "mic-uplink");
+    }
+
+    /** StarCore owns /mic-uplink and never returns Fn fields, so Pro serves voice on its own path. */
+    public boolean requestVoiceUplink(ConnectionContext context) throws IOException, XmlPullParserException {
+        try {
+            return requestMicUplink(context, "pro-voice");
+        } catch (HostMicUplinkUnavailableException olderHost) {
+            return requestMicUplink(context, "mic-uplink");
+        }
+    }
+
+    private boolean requestMicUplink(ConnectionContext context, String endpoint) throws IOException, XmlPullParserException {
+    // EXTENSION DEVELOPMENT [EXT-REMOTE-VOICE] [MODIFIED] END
         HttpUrl url = getHttpsUrl(true);
         String xmlStr;
         try {
-            xmlStr = openHttpConnectionToString(httpClientLongConnectTimeout, url, "mic-uplink", "uniqueid=" + uniqueId);
+            xmlStr = openHttpConnectionToString(httpClientLongConnectTimeout, url, endpoint, "uniqueid=" + uniqueId);
         } catch (FileNotFoundException error) {
             throw new HostMicUplinkUnavailableException();
         } catch (HostHttpResponseException error) {
@@ -1333,7 +1348,7 @@ public class NvHTTP {
             context.negotiatedMicFrameMs = Integer.parseInt(getXmlString(xmlStr, "axiMicFrameMs", true));
             context.negotiatedMicToken = hexToBytes(rawTokenHex);
 
-            LimeLog.info("Parsed /mic-uplink response: sessionId=" +
+            LimeLog.info("Parsed /" + endpoint + " response: sessionId=" +
                     Integer.toUnsignedString(context.negotiatedMicSessionId) +
                     " port=" + context.negotiatedMicPort +
                     " codec=" + context.negotiatedMicCodec +

@@ -15,6 +15,7 @@ import javax.crypto.spec.SecretKeySpec;
 
 /** An authenticated TCP connection owns exactly one native Fn gesture until closed. */
 final class VoiceFnConnection {
+    static final String UNAVAILABLE = "主机未提供 Fn 语音控制，请确认 StarCore Pro 支持远程语音";
     // EXTENSION DEVELOPMENT [EXT-SS-NETWORK] [MODIFIED] BEGIN
     private final Socket socket = com.limelight.extensions.ss.SsSocketFactory.INSTANCE.createSocket();
     // EXTENSION DEVELOPMENT [EXT-SS-NETWORK] [MODIFIED] END
@@ -24,7 +25,7 @@ final class VoiceFnConnection {
     private volatile boolean acknowledged;
     void open(String address, int port, byte[] key, AtomicBoolean cancelled) throws IOException, GeneralSecurityException {
         if (port <= 0 || port > 65535 || key == null || key.length != 32)
-            throw new IOException("主机未提供 Fn 语音控制，请确认 StarCore Pro 支持远程语音");
+            throw new IOException(UNAVAILABLE);
         socket.connect(new InetSocketAddress(address, port), 2500);
         socket.setSoTimeout(2500);
         socket.setTcpNoDelay(true);

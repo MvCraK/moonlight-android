@@ -8135,6 +8135,11 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             }
             @Override public boolean prepareMicrophone() { return canStartVoiceInput(); }
             @Override public byte modifiers() { return getModifierState(); }
+            @Override public void microphoneLost() {
+                if (micStatus != 1 || micToggleInFlight || conn != stream) return;
+                micStatus = 0;
+                Toast.makeText(Game.this, "麦克风未能恢复，请重新打开", Toast.LENGTH_SHORT).show();
+            }
         });
     }
 

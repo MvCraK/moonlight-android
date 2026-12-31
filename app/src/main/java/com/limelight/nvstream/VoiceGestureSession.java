@@ -8,40 +8,52 @@ import java.io.IOException;
 import java.security.GeneralSecurityException;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-/** Fn and its optional microphone lease. All operations run under the owning NvConnection lock. */
+/**
+ * Fn and the voice microphone session. All operations run under the owning NvConnection lock.
+ * The game-menu microphone is a separate host session, so it pauses while voice input records.
+ */
 final class VoiceGestureSession {
     private VoiceFnConnection fn;
-    private boolean ownsMic;
+    private boolean resumeMic;
 
     boolean begin(NvConnection stream, ConnectionContext context, AtomicBoolean cancelled, Runnable onDisconnect)
             throws IOException, GeneralSecurityException {
-        boolean alreadyOn = stream.isMicUplinkActive();
-        if (!stream.startMicUplink(cancelled)) return false;
+        if (cancelled.get()) return false;
+        boolean menuMic = stream.isMicUplinkActive();
+        if (menuMic) stream.stopMicUplink();
         VoiceFnConnection candidate = new VoiceFnConnection();
         try {
+            if (!stream.startMicUplink(cancelled, true)) {
+                throw new IOException(stream.isMicUplinkUnsupported()
+                        ? VoiceFnConnection.UNAVAILABLE : stream.getLastMicUplinkMessage());
+            }
             candidate.open(context.serverAddress.address, context.fnPort, context.fnKey, cancelled);
             candidate.watch(onDisconnect);
             fn = candidate;
-            ownsMic = !alreadyOn;
+            resumeMic = menuMic;
             return true;
         } catch (IOException | GeneralSecurityException | RuntimeException e) {
             candidate.close();
-            if (!alreadyOn) stream.stopMicUplink();
+            stream.stopMicUplink();
+            if (menuMic) stream.startMicUplink();
             throw e;
         }
     }
 
     boolean end(NvConnection stream) {
-        boolean acknowledged = fn != null && fn.finish();
-        fn = null;
-        if (ownsMic) stream.stopMicUplink();
+        // Already closed by stopMicUplink(); a microphone running now belongs to the game menu.
+        if (fn == null) return false;
+        boolean acknowledged = fn.finish();
+        boolean menuMic = resumeMic;
+        stream.stopMicUplink();
+        if (menuMic) stream.startMicUplink();
         return acknowledged;
     }
 
     void close() {
         if (fn != null) fn.close();
         fn = null;
-        ownsMic = false;
+        resumeMic = false;
     }
 
     static String uplinkError(Exception error) {
